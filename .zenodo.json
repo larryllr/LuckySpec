@@ -1,0 +1,35 @@
+{
+  "title": "LuckySpec: Window-Aware Expert Pruning for Speculative Decoding in Sparse Mixture-of-Experts Models",
+  "upload_type": "software",
+  "description": "Training-free verification framework for sparse MoE speculative decoding: CoPrune / CoPrune+ (window-aware core-anchored expert pruning, fetch-cost offload pruning, concurrent batch pruning) and DriftGuard / DriftGuard+ (protected-vocabulary shield, bounded leaky deficit ledger, 16-byte GPU probe, pivot truncation), with C++/CUDA patches for Basalt SM120, Strata SM89, and llama.cpp SM89, 15 unit tests, publication figures, and archived GPU benchmark data.",
+  "creators": [
+    {
+      "name": "Li, Liangrui",
+      "affiliation": "Independent Researcher"
+    }
+  ],
+  "license": "Apache-2.0",
+  "keywords": [
+    "speculative decoding",
+    "mixture of experts",
+    "expert pruning",
+    "large language models",
+    "CUDA",
+    "Blackwell",
+    "Qwen",
+    "Basalt",
+    "Strata"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/larryllr/LuckySpec",
+      "relation": "isSupplementTo",
+      "scheme": "url"
+    },
+    {
+      "identifier": "10.5281/zenodo.24958174",
+      "relation": "references",
+      "scheme": "doi"
+    }
+  ]
+}

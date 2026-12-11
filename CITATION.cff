@@ -1,0 +1,36 @@
+cff-version: 1.2.0
+message: "If you use LuckySpec (CoPrune / CoPrune+, DriftGuard / DriftGuard+) or its benchmarks in your research or inference engine, please cite this work."
+type: software
+title: "LuckySpec: Window-Aware Expert Pruning for Speculative Decoding in Sparse Mixture-of-Experts Models"
+version: 1.0.0
+date-released: 2026-12-11
+license: Apache-2.0
+repository-code: "https://github.com/larryllr/LuckySpec"
+url: "https://github.com/larryllr/LuckySpec"
+authors:
+  - family-names: Li
+    given-names: Liangrui
+    email: kuankuanllr@gmail.com
+    affiliation: "Independent Researcher"
+keywords:
+  - speculative decoding
+  - mixture of experts
+  - expert pruning
+  - large language models
+  - CUDA
+  - Blackwell
+  - Qwen
+  - Basalt
+  - Strata
+abstract: >-
+  LuckySpec is a training-free verification framework for sparse Mixture-of-Experts
+  (MoE) speculative decoding comprising CoPrune (core-anchored window-utility expert
+  pruning with free core reuse and L1 routing-weight renormalization) and DriftGuard
+  (bidirectional protected-vocabulary red-zone shield with an O(1)-memory leaky-integrator
+  log-probability deficit ledger), together with zero-training CoPrune+/DriftGuard+
+  extensions (position-discounted utility, exact anchor preservation, fetch-cost pruning
+  for partial-VRAM PCIe offload, a 16-byte single-CTA GPU probe, pivot truncation, and
+  concurrent batch serving). The repository provides the cross-engine Python reference
+  package (cospec_moe), C++/CUDA patches for Basalt SM120, Strata SM89, and llama.cpp SM89,
+  15 automated unit tests, plotting scripts for Figures 1-7, and archived Blackwell SM120
+  and NVIDIA L4 SM89 benchmark records.

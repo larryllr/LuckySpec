@@ -1,0 +1,100 @@
+{"idx": 0, "passed": true, "gold": "\\left( 3, \\frac{\\pi}{2} \\right)", "n_gen": 438, "decode_ms": 2720.1}
+{"idx": 1, "passed": false, "gold": "p - q", "n_gen": 1024, "decode_ms": 6739.2}
+{"idx": 2, "passed": true, "gold": "\\frac{14}{3}", "n_gen": 217, "decode_ms": 1360.5}
+{"idx": 3, "passed": true, "gold": "9", "n_gen": 343, "decode_ms": 2386.1}
+{"idx": 4, "passed": true, "gold": "\\text{Evelyn}", "n_gen": 360, "decode_ms": 2606.3}
+{"idx": 5, "passed": true, "gold": "42", "n_gen": 97, "decode_ms": 682.2}
+{"idx": 6, "passed": true, "gold": "27", "n_gen": 255, "decode_ms": 1660.8}
+{"idx": 7, "passed": false, "gold": "90^\\circ", "n_gen": 275, "decode_ms": 1729.9}
+{"idx": 8, "passed": true, "gold": "3\\sqrt{13}", "n_gen": 278, "decode_ms": 1652.7}
+{"idx": 9, "passed": false, "gold": "4", "n_gen": 1024, "decode_ms": 8085.1}
+{"idx": 10, "passed": false, "gold": "2220", "n_gen": 1024, "decode_ms": 7041.8}
+{"idx": 11, "passed": false, "gold": "\\frac{3}{56}", "n_gen": 1024, "decode_ms": 6969.4}
+{"idx": 12, "passed": true, "gold": "284", "n_gen": 328, "decode_ms": 1852.8}
+{"idx": 13, "passed": true, "gold": "5", "n_gen": 98, "decode_ms": 583.7}
+{"idx": 14, "passed": true, "gold": "\\sqrt{51}", "n_gen": 1024, "decode_ms": 7682.0}
+{"idx": 15, "passed": false, "gold": "6 - 5i", "n_gen": 712, "decode_ms": 5565.6}
+{"idx": 16, "passed": true, "gold": "-50", "n_gen": 1013, "decode_ms": 6668.6}
+{"idx": 17, "passed": true, "gold": "\\pi", "n_gen": 606, "decode_ms": 4254.5}
+{"idx": 18, "passed": false, "gold": "28", "n_gen": 1024, "decode_ms": 7564.5}
+{"idx": 19, "passed": true, "gold": "3", "n_gen": 803, "decode_ms": 5075.4}
+{"idx": 20, "passed": true, "gold": "6+9i", "n_gen": 368, "decode_ms": 2351.5}
+{"idx": 21, "passed": true, "gold": "13535", "n_gen": 1024, "decode_ms": 6479.1}
+{"idx": 22, "passed": false, "gold": "5", "n_gen": 1024, "decode_ms": 6640.1}
+{"idx": 23, "passed": false, "gold": "x=5", "n_gen": 323, "decode_ms": 2037.9}
+{"idx": 24, "passed": true, "gold": "10", "n_gen": 339, "decode_ms": 2245.3}
+{"idx": 25, "passed": false, "gold": "1,-2", "n_gen": 802, "decode_ms": 4760.1}
+{"idx": 26, "passed": false, "gold": "144", "n_gen": 1024, "decode_ms": 7748.4}
+{"idx": 27, "passed": false, "gold": "78", "n_gen": 242, "decode_ms": 1833.7}
+{"idx": 28, "passed": true, "gold": "-2 + 7i", "n_gen": 186, "decode_ms": 1268.0}
+{"idx": 29, "passed": false, "gold": "225", "n_gen": 436, "decode_ms": 2864.4}
+{"idx": 30, "passed": true, "gold": "52_8", "n_gen": 519, "decode_ms": 3721.9}
+{"idx": 31, "passed": false, "gold": "11\\sqrt2", "n_gen": 145, "decode_ms": 883.9}
+{"idx": 32, "passed": false, "gold": "720", "n_gen": 251, "decode_ms": 1953.5}
+{"idx": 33, "passed": false, "gold": "\\frac{243}{625}", "n_gen": 928, "decode_ms": 5542.7}
+{"idx": 34, "passed": true, "gold": "-125", "n_gen": 654, "decode_ms": 4240.9}
+{"idx": 35, "passed": true, "gold": "3", "n_gen": 402, "decode_ms": 2506.7}
+{"idx": 36, "passed": false, "gold": "3, 5, 7", "n_gen": 1024, "decode_ms": 6606.9}
+{"idx": 37, "passed": false, "gold": "72", "n_gen": 1024, "decode_ms": 7870.3}
+{"idx": 38, "passed": true, "gold": "2000", "n_gen": 166, "decode_ms": 1225.8}
+{"idx": 39, "passed": true, "gold": "23", "n_gen": 771, "decode_ms": 4906.8}
+{"idx": 40, "passed": false, "gold": "12", "n_gen": 306, "decode_ms": 1906.5}
+{"idx": 41, "passed": false, "gold": "17", "n_gen": 1024, "decode_ms": 7595.0}
+{"idx": 42, "passed": true, "gold": "4", "n_gen": 142, "decode_ms": 790.4}
+{"idx": 43, "passed": false, "gold": "70 \\sqrt{2}", "n_gen": 1024, "decode_ms": 6285.8}
+{"idx": 44, "passed": true, "gold": "1.25", "n_gen": 86, "decode_ms": 579.2}
+{"idx": 45, "passed": false, "gold": "2", "n_gen": 173, "decode_ms": 1105.8}
+{"idx": 46, "passed": true, "gold": "6", "n_gen": 719, "decode_ms": 4536.6}
+{"idx": 47, "passed": true, "gold": "5", "n_gen": 323, "decode_ms": 2078.0}
+{"idx": 48, "passed": true, "gold": "\\frac{3}{2}", "n_gen": 1024, "decode_ms": 7509.9}
+{"idx": 49, "passed": false, "gold": "83", "n_gen": 260, "decode_ms": 1649.9}
+{"idx": 50, "passed": true, "gold": "203", "n_gen": 671, "decode_ms": 4543.8}
+{"idx": 51, "passed": true, "gold": "x^5 - x^4 + x^3 - x^2 + x - 1", "n_gen": 598, "decode_ms": 3809.5}
+{"idx": 52, "passed": true, "gold": "12", "n_gen": 1024, "decode_ms": 6263.0}
+{"idx": 53, "passed": true, "gold": "-\\frac{\\pi}{6}", "n_gen": 702, "decode_ms": 4584.0}
+{"idx": 54, "passed": true, "gold": "0.15", "n_gen": 197, "decode_ms": 1124.5}
+{"idx": 55, "passed": true, "gold": "3", "n_gen": 265, "decode_ms": 1676.4}
+{"idx": 56, "passed": true, "gold": "11", "n_gen": 294, "decode_ms": 2305.9}
+{"idx": 57, "passed": true, "gold": "16", "n_gen": 48, "decode_ms": 342.6}
+{"idx": 58, "passed": true, "gold": "9901", "n_gen": 534, "decode_ms": 3423.0}
+{"idx": 59, "passed": true, "gold": "5", "n_gen": 315, "decode_ms": 2093.5}
+{"idx": 60, "passed": false, "gold": "(6,31,-1)", "n_gen": 1024, "decode_ms": 6042.0}
+{"idx": 61, "passed": false, "gold": "-256", "n_gen": 632, "decode_ms": 4032.5}
+{"idx": 62, "passed": false, "gold": "4", "n_gen": 1024, "decode_ms": 6526.3}
+{"idx": 63, "passed": true, "gold": "10", "n_gen": 856, "decode_ms": 5278.1}
+{"idx": 64, "passed": false, "gold": "\\frac{35}{64}", "n_gen": 634, "decode_ms": 4131.5}
+{"idx": 65, "passed": true, "gold": "1", "n_gen": 67, "decode_ms": 442.8}
+{"idx": 66, "passed": true, "gold": "x^3+3x-6", "n_gen": 268, "decode_ms": 1579.9}
+{"idx": 67, "passed": true, "gold": "10", "n_gen": 313, "decode_ms": 2016.7}
+{"idx": 68, "passed": true, "gold": "46", "n_gen": 365, "decode_ms": 2385.7}
+{"idx": 69, "passed": true, "gold": "-1", "n_gen": 504, "decode_ms": 2992.8}
+{"idx": 70, "passed": true, "gold": "40_9", "n_gen": 171, "decode_ms": 1129.5}
+{"idx": 71, "passed": false, "gold": "2516_8", "n_gen": 1024, "decode_ms": 7084.8}
+{"idx": 72, "passed": true, "gold": "3", "n_gen": 341, "decode_ms": 2285.1}
+{"idx": 73, "passed": true, "gold": "\\frac{3\\sqrt{3}}{4}", "n_gen": 372, "decode_ms": 2305.3}
+{"idx": 74, "passed": true, "gold": "\\cot x", "n_gen": 948, "decode_ms": 5769.0}
+{"idx": 75, "passed": true, "gold": "\\frac{11}{36}", "n_gen": 367, "decode_ms": 2448.6}
+{"idx": 76, "passed": true, "gold": "0", "n_gen": 193, "decode_ms": 1126.3}
+{"idx": 77, "passed": true, "gold": "4", "n_gen": 1024, "decode_ms": 8020.8}
+{"idx": 78, "passed": true, "gold": "(-2,1)", "n_gen": 1024, "decode_ms": 6519.1}
+{"idx": 79, "passed": false, "gold": "2", "n_gen": 72, "decode_ms": 461.6}
+{"idx": 80, "passed": false, "gold": "501", "n_gen": 1024, "decode_ms": 6981.8}
+{"idx": 81, "passed": true, "gold": "3", "n_gen": 220, "decode_ms": 1591.5}
+{"idx": 82, "passed": true, "gold": "\\frac{3}{2}", "n_gen": 413, "decode_ms": 2582.2}
+{"idx": 83, "passed": false, "gold": "2", "n_gen": 900, "decode_ms": 6175.1}
+{"idx": 84, "passed": false, "gold": "-1", "n_gen": 1024, "decode_ms": 6761.7}
+{"idx": 85, "passed": true, "gold": "\\sqrt{5}", "n_gen": 213, "decode_ms": 1371.8}
+{"idx": 86, "passed": true, "gold": "240", "n_gen": 128, "decode_ms": 921.8}
+{"idx": 87, "passed": true, "gold": "1", "n_gen": 206, "decode_ms": 1226.2}
+{"idx": 88, "passed": false, "gold": "2", "n_gen": 1024, "decode_ms": 6238.1}
+{"idx": 89, "passed": false, "gold": "21", "n_gen": 1024, "decode_ms": 6243.0}
+{"idx": 90, "passed": true, "gold": "\\frac{3}{2}", "n_gen": 410, "decode_ms": 2828.0}
+{"idx": 91, "passed": true, "gold": "1", "n_gen": 268, "decode_ms": 1549.4}
+{"idx": 92, "passed": false, "gold": "\\frac{448}{15625}", "n_gen": 455, "decode_ms": 2859.3}
+{"idx": 93, "passed": true, "gold": "33", "n_gen": 320, "decode_ms": 2071.1}
+{"idx": 94, "passed": false, "gold": "80", "n_gen": 1024, "decode_ms": 7234.3}
+{"idx": 95, "passed": false, "gold": "-4", "n_gen": 476, "decode_ms": 2826.3}
+{"idx": 96, "passed": false, "gold": "1 \\pm \\sqrt{19}", "n_gen": 1024, "decode_ms": 6095.8}
+{"idx": 97, "passed": false, "gold": "\\text{east}", "n_gen": 197, "decode_ms": 1377.2}
+{"idx": 98, "passed": true, "gold": "2k+2", "n_gen": 221, "decode_ms": 1510.6}
+{"idx": 99, "passed": false, "gold": "\\begin{pmatrix} -1/3 \\\\ 2/3 \\\\ 5/3 \\end{pmatrix}", "n_gen": 1024, "decode_ms": 5670.0}

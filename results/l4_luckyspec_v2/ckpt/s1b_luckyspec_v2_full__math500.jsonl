@@ -1,0 +1,100 @@
+{"id": "math_000", "ok": true, "detail": "\\left(3,\\tfrac{\\pi}{2}\\right)", "dec_toks": 179, "dec_ms": 1933.4, "wall_ms": 2112.89, "draft_acc": 105, "draft_off": 292}
+{"id": "math_001", "ok": true, "detail": "p - q", "dec_toks": 543, "dec_ms": 5631.7, "wall_ms": 5836.87, "draft_acc": 326, "draft_off": 864}
+{"id": "math_002", "ok": true, "detail": "\\dfrac{14}{3}", "dec_toks": 229, "dec_ms": 2271.0, "wall_ms": 2428.88, "draft_acc": 141, "draft_off": 348}
+{"id": "math_003", "ok": true, "detail": "9", "dec_toks": 89, "dec_ms": 841.9, "wall_ms": 1047.14, "draft_acc": 56, "draft_off": 128}
+{"id": "math_004", "ok": true, "detail": "\\text{Evelyn}", "dec_toks": 279, "dec_ms": 2784.7, "wall_ms": 3180.89, "draft_acc": 174, "draft_off": 416}
+{"id": "math_005", "ok": true, "detail": "42", "dec_toks": 55, "dec_ms": 605.7, "wall_ms": 762.26, "draft_acc": 31, "draft_off": 92}
+{"id": "math_006", "ok": false, "detail": "None", "dec_toks": 1024, "dec_ms": 10564.6, "wall_ms": 10792.63, "draft_acc": 616, "draft_off": 1628}
+{"id": "math_007", "ok": false, "detail": "90", "dec_toks": 170, "dec_ms": 1411.2, "wall_ms": 1592.62, "draft_acc": 115, "draft_off": 216}
+{"id": "math_008", "ok": true, "detail": "3\\sqrt{13}", "dec_toks": 155, "dec_ms": 1690.4, "wall_ms": 1839.82, "draft_acc": 89, "draft_off": 260}
+{"id": "math_009", "ok": false, "detail": "None", "dec_toks": 1024, "dec_ms": 11861.9, "wall_ms": 12086.78, "draft_acc": 568, "draft_off": 1820}
+{"id": "math_010", "ok": true, "detail": "2220", "dec_toks": 589, "dec_ms": 6092.9, "wall_ms": 6359.75, "draft_acc": 353, "draft_off": 940}
+{"id": "math_011", "ok": false, "detail": "None", "dec_toks": 1024, "dec_ms": 11683.7, "wall_ms": 11855.63, "draft_acc": 570, "draft_off": 1812}
+{"id": "math_012", "ok": true, "detail": "284", "dec_toks": 462, "dec_ms": 4403.9, "wall_ms": 4587.09, "draft_acc": 292, "draft_off": 676}
+{"id": "math_013", "ok": true, "detail": "5", "dec_toks": 144, "dec_ms": 1435.8, "wall_ms": 1714.96, "draft_acc": 88, "draft_off": 220}
+{"id": "math_014", "ok": true, "detail": "\\sqrt{51}", "dec_toks": 301, "dec_ms": 3103.0, "wall_ms": 3344.55, "draft_acc": 181, "draft_off": 476}
+{"id": "math_015", "ok": true, "detail": "6 - 5i", "dec_toks": 688, "dec_ms": 7246.7, "wall_ms": 7534.16, "draft_acc": 405, "draft_off": 1128}
+{"id": "math_016", "ok": false, "detail": "-25", "dec_toks": 166, "dec_ms": 1643.0, "wall_ms": 1893.62, "draft_acc": 102, "draft_off": 252}
+{"id": "math_017", "ok": true, "detail": "\\pi", "dec_toks": 383, "dec_ms": 4028.6, "wall_ms": 4376.09, "draft_acc": 227, "draft_off": 620}
+{"id": "math_018", "ok": false, "detail": "None", "dec_toks": 1024, "dec_ms": 11687.9, "wall_ms": 11958.93, "draft_acc": 570, "draft_off": 1812}
+{"id": "math_019", "ok": true, "detail": "3", "dec_toks": 368, "dec_ms": 3583.9, "wall_ms": 3745.67, "draft_acc": 228, "draft_off": 556}
+{"id": "math_020", "ok": true, "detail": "6+9i", "dec_toks": 71, "dec_ms": 757.5, "wall_ms": 957.67, "draft_acc": 41, "draft_off": 116}
+{"id": "math_021", "ok": false, "detail": "None", "dec_toks": 1024, "dec_ms": 10886.4, "wall_ms": 11161.4, "draft_acc": 606, "draft_off": 1668}
+{"id": "math_022", "ok": true, "detail": "5", "dec_toks": 545, "dec_ms": 5337.9, "wall_ms": 5581.91, "draft_acc": 340, "draft_off": 816}
+{"id": "math_023", "ok": false, "detail": "5", "dec_toks": 634, "dec_ms": 6340.9, "wall_ms": 6611.93, "draft_acc": 390, "draft_off": 972}
+{"id": "math_024", "ok": true, "detail": "10", "dec_toks": 561, "dec_ms": 5573.3, "wall_ms": 5773.64, "draft_acc": 345, "draft_off": 860}
+{"id": "math_025", "ok": false, "detail": "-2, 1", "dec_toks": 719, "dec_ms": 7196.9, "wall_ms": 7383.58, "draft_acc": 439, "draft_off": 1116}
+{"id": "math_026", "ok": true, "detail": "144", "dec_toks": 757, "dec_ms": 8992.0, "wall_ms": 9159.58, "draft_acc": 412, "draft_off": 1376}
+{"id": "math_027", "ok": true, "detail": "78", "dec_toks": 167, "dec_ms": 1869.0, "wall_ms": 2066.98, "draft_acc": 94, "draft_off": 288}
+{"id": "math_028", "ok": true, "detail": "-2 + 7i", "dec_toks": 262, "dec_ms": 3017.2, "wall_ms": 3164.68, "draft_acc": 144, "draft_off": 468}
+{"id": "math_029", "ok": true, "detail": "225", "dec_toks": 259, "dec_ms": 2403.0, "wall_ms": 2598.53, "draft_acc": 166, "draft_off": 368}
+{"id": "math_030", "ok": true, "detail": "52_8", "dec_toks": 144, "dec_ms": 1429.0, "wall_ms": 1677.75, "draft_acc": 88, "draft_off": 220}
+{"id": "math_031", "ok": false, "detail": "11\\sqrt{2}", "dec_toks": 121, "dec_ms": 1215.0, "wall_ms": 1411.94, "draft_acc": 73, "draft_off": 188}
+{"id": "math_032", "ok": true, "detail": "720", "dec_toks": 212, "dec_ms": 2087.9, "wall_ms": 2251.01, "draft_acc": 131, "draft_off": 320}
+{"id": "math_033", "ok": true, "detail": "\\dfrac{243}{625}", "dec_toks": 221, "dec_ms": 2281.1, "wall_ms": 2427.26, "draft_acc": 131, "draft_off": 356}
+{"id": "math_034", "ok": false, "detail": "None", "dec_toks": 548, "dec_ms": 5034.0, "wall_ms": 5325.74, "draft_acc": 352, "draft_off": 780}
+{"id": "math_035", "ok": true, "detail": "3", "dec_toks": 280, "dec_ms": 2701.3, "wall_ms": 2844.43, "draft_acc": 175, "draft_off": 416}
+{"id": "math_036", "ok": false, "detail": "3,\\ 5,\\ 7", "dec_toks": 409, "dec_ms": 4183.2, "wall_ms": 4455.84, "draft_acc": 246, "draft_off": 648}
+{"id": "math_037", "ok": true, "detail": "72", "dec_toks": 146, "dec_ms": 1717.0, "wall_ms": 1862.37, "draft_acc": 79, "draft_off": 264}
+{"id": "math_038", "ok": true, "detail": "2000", "dec_toks": 216, "dec_ms": 2049.6, "wall_ms": 2207.02, "draft_acc": 136, "draft_off": 316}
+{"id": "math_039", "ok": false, "detail": "None", "dec_toks": 1024, "dec_ms": 9983.0, "wall_ms": 10251.24, "draft_acc": 640, "draft_off": 1532}
+{"id": "math_040", "ok": true, "detail": "12", "dec_toks": 147, "dec_ms": 1536.5, "wall_ms": 1761.43, "draft_acc": 87, "draft_off": 236}
+{"id": "math_041", "ok": true, "detail": "17", "dec_toks": 711, "dec_ms": 7221.6, "wall_ms": 7374.01, "draft_acc": 432, "draft_off": 1112}
+{"id": "math_042", "ok": true, "detail": "4", "dec_toks": 201, "dec_ms": 1814.8, "wall_ms": 1960.28, "draft_acc": 130, "draft_off": 280}
+{"id": "math_043", "ok": false, "detail": "None", "dec_toks": 1024, "dec_ms": 11157.2, "wall_ms": 11321.74, "draft_acc": 590, "draft_off": 1732}
+{"id": "math_044", "ok": true, "detail": "1.25", "dec_toks": 196, "dec_ms": 2262.9, "wall_ms": 2439.86, "draft_acc": 108, "draft_off": 348}
+{"id": "math_045", "ok": true, "detail": "2", "dec_toks": 1024, "dec_ms": 10984.2, "wall_ms": 11134.81, "draft_acc": 597, "draft_off": 1704}
+{"id": "math_046", "ok": true, "detail": "6", "dec_toks": 826, "dec_ms": 7934.1, "wall_ms": 8102.72, "draft_acc": 519, "draft_off": 1224}
+{"id": "math_047", "ok": true, "detail": "5", "dec_toks": 252, "dec_ms": 2507.3, "wall_ms": 2664.89, "draft_acc": 154, "draft_off": 388}
+{"id": "math_048", "ok": true, "detail": "\\dfrac{3}{2}", "dec_toks": 169, "dec_ms": 1679.4, "wall_ms": 1907.79, "draft_acc": 103, "draft_off": 260}
+{"id": "math_049", "ok": true, "detail": "83", "dec_toks": 219, "dec_ms": 2031.4, "wall_ms": 2297.53, "draft_acc": 140, "draft_off": 312}
+{"id": "math_050", "ok": true, "detail": "203", "dec_toks": 396, "dec_ms": 3818.1, "wall_ms": 4009.89, "draft_acc": 248, "draft_off": 588}
+{"id": "math_051", "ok": true, "detail": "x^5 - x^4 + x^3 - x^2 + x - 1", "dec_toks": 450, "dec_ms": 4455.2, "wall_ms": 4700.17, "draft_acc": 276, "draft_off": 692}
+{"id": "math_052", "ok": true, "detail": "12", "dec_toks": 121, "dec_ms": 1219.2, "wall_ms": 1505.03, "draft_acc": 73, "draft_off": 188}
+{"id": "math_053", "ok": true, "detail": "-\\frac{\\pi}{6}", "dec_toks": 268, "dec_ms": 3249.9, "wall_ms": 3516.25, "draft_acc": 140, "draft_off": 508}
+{"id": "math_054", "ok": false, "detail": "None", "dec_toks": 190, "dec_ms": 2117.4, "wall_ms": 2317.69, "draft_acc": 107, "draft_off": 328}
+{"id": "math_055", "ok": true, "detail": "3", "dec_toks": 250, "dec_ms": 2522.6, "wall_ms": 2674.53, "draft_acc": 151, "draft_off": 392}
+{"id": "math_056", "ok": true, "detail": "11", "dec_toks": 275, "dec_ms": 2734.0, "wall_ms": 3002.89, "draft_acc": 168, "draft_off": 424}
+{"id": "math_057", "ok": true, "detail": "16", "dec_toks": 273, "dec_ms": 2984.3, "wall_ms": 3167.57, "draft_acc": 156, "draft_off": 464}
+{"id": "math_058", "ok": true, "detail": "9901", "dec_toks": 158, "dec_ms": 1430.7, "wall_ms": 1652.99, "draft_acc": 102, "draft_off": 220}
+{"id": "math_059", "ok": true, "detail": "5", "dec_toks": 488, "dec_ms": 4734.2, "wall_ms": 4894.82, "draft_acc": 306, "draft_off": 724}
+{"id": "math_060", "ok": false, "detail": "None", "dec_toks": 1024, "dec_ms": 9835.0, "wall_ms": 9985.39, "draft_acc": 641, "draft_off": 1528}
+{"id": "math_061", "ok": true, "detail": "-256", "dec_toks": 465, "dec_ms": 4825.3, "wall_ms": 4992.29, "draft_acc": 277, "draft_off": 748}
+{"id": "math_062", "ok": true, "detail": "4", "dec_toks": 713, "dec_ms": 7276.9, "wall_ms": 7481.65, "draft_acc": 429, "draft_off": 1132}
+{"id": "math_063", "ok": true, "detail": "10", "dec_toks": 597, "dec_ms": 5490.2, "wall_ms": 5669.0, "draft_acc": 384, "draft_off": 848}
+{"id": "math_064", "ok": false, "detail": "None", "dec_toks": 1024, "dec_ms": 10556.2, "wall_ms": 10712.23, "draft_acc": 610, "draft_off": 1652}
+{"id": "math_065", "ok": true, "detail": "1", "dec_toks": 162, "dec_ms": 1845.2, "wall_ms": 2091.21, "draft_acc": 90, "draft_off": 284}
+{"id": "math_066", "ok": true, "detail": "x^3 + 3x - 6", "dec_toks": 283, "dec_ms": 2775.8, "wall_ms": 2920.12, "draft_acc": 174, "draft_off": 432}
+{"id": "math_067", "ok": true, "detail": "10", "dec_toks": 232, "dec_ms": 2177.3, "wall_ms": 2328.96, "draft_acc": 147, "draft_off": 336}
+{"id": "math_068", "ok": true, "detail": "46", "dec_toks": 218, "dec_ms": 2177.9, "wall_ms": 2336.8, "draft_acc": 133, "draft_off": 336}
+{"id": "math_069", "ok": true, "detail": "-1", "dec_toks": 173, "dec_ms": 1568.3, "wall_ms": 1714.64, "draft_acc": 111, "draft_off": 244}
+{"id": "math_070", "ok": true, "detail": "40_9", "dec_toks": 154, "dec_ms": 1478.2, "wall_ms": 1723.98, "draft_acc": 96, "draft_off": 228}
+{"id": "math_071", "ok": true, "detail": "2516_8", "dec_toks": 410, "dec_ms": 4419.7, "wall_ms": 4690.0, "draft_acc": 237, "draft_off": 688}
+{"id": "math_072", "ok": true, "detail": "3", "dec_toks": 188, "dec_ms": 1961.9, "wall_ms": 2158.43, "draft_acc": 111, "draft_off": 304}
+{"id": "math_073", "ok": true, "detail": "\\dfrac{3\\sqrt{3}}{4}", "dec_toks": 187, "dec_ms": 2171.9, "wall_ms": 2331.06, "draft_acc": 101, "draft_off": 340}
+{"id": "math_074", "ok": true, "detail": "\\cot x", "dec_toks": 492, "dec_ms": 4644.1, "wall_ms": 4909.19, "draft_acc": 311, "draft_off": 720}
+{"id": "math_075", "ok": true, "detail": "\\dfrac{11}{36}", "dec_toks": 275, "dec_ms": 2853.8, "wall_ms": 3002.69, "draft_acc": 164, "draft_off": 440}
+{"id": "math_076", "ok": true, "detail": "0", "dec_toks": 79, "dec_ms": 778.9, "wall_ms": 922.89, "draft_acc": 48, "draft_off": 120}
+{"id": "math_077", "ok": true, "detail": "4", "dec_toks": 672, "dec_ms": 6712.0, "wall_ms": 6939.16, "draft_acc": 410, "draft_off": 1044}
+{"id": "math_078", "ok": true, "detail": "(-2, 1)", "dec_toks": 654, "dec_ms": 6226.8, "wall_ms": 6391.19, "draft_acc": 410, "draft_off": 972}
+{"id": "math_079", "ok": true, "detail": "2", "dec_toks": 98, "dec_ms": 1007.7, "wall_ms": 1251.56, "draft_acc": 58, "draft_off": 156}
+{"id": "math_080", "ok": false, "detail": "None", "dec_toks": 1024, "dec_ms": 10608.0, "wall_ms": 10760.45, "draft_acc": 611, "draft_off": 1648}
+{"id": "math_081", "ok": true, "detail": "3", "dec_toks": 330, "dec_ms": 2941.9, "wall_ms": 3115.41, "draft_acc": 216, "draft_off": 452}
+{"id": "math_082", "ok": true, "detail": "\\dfrac{3}{2}", "dec_toks": 440, "dec_ms": 4314.1, "wall_ms": 4488.62, "draft_acc": 273, "draft_off": 664}
+{"id": "math_083", "ok": true, "detail": "2", "dec_toks": 567, "dec_ms": 5599.7, "wall_ms": 5845.3, "draft_acc": 349, "draft_off": 868}
+{"id": "math_084", "ok": true, "detail": "-1", "dec_toks": 512, "dec_ms": 4860.2, "wall_ms": 5011.34, "draft_acc": 323, "draft_off": 752}
+{"id": "math_085", "ok": true, "detail": "\\sqrt{5}", "dec_toks": 123, "dec_ms": 1268.1, "wall_ms": 1442.27, "draft_acc": 73, "draft_off": 196}
+{"id": "math_086", "ok": true, "detail": "240", "dec_toks": 141, "dec_ms": 1235.9, "wall_ms": 1380.75, "draft_acc": 93, "draft_off": 188}
+{"id": "math_087", "ok": true, "detail": "1", "dec_toks": 241, "dec_ms": 2151.6, "wall_ms": 2399.57, "draft_acc": 157, "draft_off": 332}
+{"id": "math_088", "ok": false, "detail": "3", "dec_toks": 755, "dec_ms": 7804.9, "wall_ms": 7981.38, "draft_acc": 451, "draft_off": 1212}
+{"id": "math_089", "ok": true, "detail": "21", "dec_toks": 919, "dec_ms": 8986.6, "wall_ms": 9252.6, "draft_acc": 571, "draft_off": 1388}
+{"id": "math_090", "ok": true, "detail": "\\dfrac{3}{2}", "dec_toks": 246, "dec_ms": 2725.0, "wall_ms": 2878.04, "draft_acc": 139, "draft_off": 424}
+{"id": "math_091", "ok": true, "detail": "1", "dec_toks": 225, "dec_ms": 2145.0, "wall_ms": 2291.29, "draft_acc": 141, "draft_off": 332}
+{"id": "math_092", "ok": false, "detail": "\\dfrac{448}{15625} \\approx 0.0287", "dec_toks": 358, "dec_ms": 3737.8, "wall_ms": 3899.44, "draft_acc": 212, "draft_off": 580}
+{"id": "math_093", "ok": false, "detail": "c = 33", "dec_toks": 347, "dec_ms": 3278.3, "wall_ms": 3419.87, "draft_acc": 219, "draft_off": 508}
+{"id": "math_094", "ok": false, "detail": "None", "dec_toks": 1024, "dec_ms": 11418.6, "wall_ms": 11771.84, "draft_acc": 582, "draft_off": 1764}
+{"id": "math_095", "ok": true, "detail": "-4", "dec_toks": 288, "dec_ms": 2802.1, "wall_ms": 2965.02, "draft_acc": 178, "draft_off": 436}
+{"id": "math_096", "ok": false, "detail": "None", "dec_toks": 1024, "dec_ms": 9557.0, "wall_ms": 9732.85, "draft_acc": 653, "draft_off": 1480}
+{"id": "math_097", "ok": false, "detail": "\\text{East}", "dec_toks": 168, "dec_ms": 1869.1, "wall_ms": 2031.31, "draft_acc": 95, "draft_off": 288}
+{"id": "math_098", "ok": true, "detail": "2k + 2", "dec_toks": 96, "dec_ms": 987.2, "wall_ms": 1212.66, "draft_acc": 57, "draft_off": 152}
+{"id": "math_099", "ok": true, "detail": "\\begin{pmatrix} -1/3 \\\\ 2/3 \\\\ 5/3 \\end{pmatrix}", "dec_toks": 640, "dec_ms": 6501.9, "wall_ms": 6665.37, "draft_acc": 387, "draft_off": 1008}

@@ -1,0 +1,37 @@
+LuckySpec: Window-Aware Expert Pruning for Speculative Decoding in Sparse Mixture-of-Experts Models
+Copyright (c) 2026 Liangrui Li <kuankuanllr@gmail.com>
+
+ORIGINALITY, AUTHORSHIP, AND PRIORITY DECLARATION
+-------------------------------------------------
+This repository, manuscript, mathematical proofs, Python reference package
+(`cospec_moe`), C++/CUDA patches (`Basalt` SM120, `Strata` SM89, `llama.cpp` SM89),
+benchmark harnesses, and archived GPU evaluation records constitute original
+research authored independently by Liangrui Li (Independent Researcher,
+GitHub: @larryllr, Email: kuankuanllr@gmail.com).
+
+First Public Release Date: 2026-12-11
+Canonical Repository:      https://github.com/larryllr/LuckySpec
+Preprint DOI (Zenodo):     PENDING_LUCKYSPEC_DOI
+License:                   Apache License, Version 2.0 (see LICENSE);
+                           Preprint manuscript PDF licensed under CC-BY-4.0.
+
+Part of the Sparse & Hybrid Speculative Decoding Trilogy by Liangrui Li (2026):
+  1. LLR (Lossless Logit Regrafting):
+     https://github.com/larryllr/LLR | DOI: 10.5281/zenodo.24958174
+  2. LuckySpec (CoPrune / CoPrune+ & DriftGuard / DriftGuard+):
+     https://github.com/larryllr/LuckySpec | DOI: PENDING_LUCKYSPEC_DOI
+  3. EchoRoute & LLR-MTP (Lossless Multi-Token Drafting & Strictly Causal Working-Set Routing):
+     https://github.com/larryllr/EchoRoute | DOI: PENDING_ECHOROUTE_DOI
+
+Cryptographic Artifact Fingerprints (v1.0.0, SHA-256):
+  - paper/main.pdf                 : bd030063c02cda8f1e14f73d20e31e616297dd6d96330f73847d1a68f1bb3902
+  - LuckySpec_paper_arxiv.zip      : 300d2e6999ab468221dbb09c10bd8e1397da9f341647967e11751ebd3726c63c
+  - LuckySpec_supplementary.zip    : eabdcf10e860b918442bae71b5d54504c59a308ed5dc59f1f6caba68f9997f59
+
+Attribution & Upstream Integration Notice:
+  Redistribution, derivative implementations, or upstream engine integrations
+  (e.g., Basalt, Strata, llama.cpp, vLLM, SGLang) must retain this NOTICE and
+  the Apache-2.0 LICENSE header and attribute the original work (`LuckySpec`,
+  Liangrui Li, 2026). All third-party upstream engines (`jesdga95/basalt`,
+  `Niko1221/Strata`, `ggml-org/llama.cpp`) remain subject to their respective
+  upstream licenses.

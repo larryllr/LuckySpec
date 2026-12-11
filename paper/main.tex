@@ -1,0 +1,677 @@
+\documentclass[10pt,twocolumn]{article}
+\usepackage[margin=0.78in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage[protrusion=true,expansion=false]{microtype}
+\usepackage{enumitem}
+
+\hypersetup{colorlinks=true, linkcolor=blue!60!black, citecolor=blue!60!black, urlcolor=blue!60!black}
+
+\newtheorem{proposition}{Proposition}
+\newtheorem{theorem}{Theorem}
+\newtheorem{corollary}{Corollary}
+\newtheorem{lemma}{Lemma}
+
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\calE}{\mathcal{E}}
+\newcommand{\calR}{\mathcal{R}}
+\newcommand{\calV}{\mathcal{V}}
+\newcommand{\calC}{\mathcal{C}}
+\newcommand{\wnorm}{w_{\mathrm{norm}}}
+\newcommand{\kmin}{k_{\min}}
+\newcommand{\wmin}{w_{\min}}
+\newcommand{\Dmax}{D_{\max}}
+
+\title{\textbf{LuckySpec: Window-Aware Expert Pruning for Speculative Decoding in Sparse Mixture-of-Experts Models}}
+
+\author{
+  Liangrui Li \\
+  \texttt{kuankuanllr@gmail.com}
+}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Speculative verification in sparse mixture-of-experts (MoE) language models can activate more distinct experts as the verification window grows.
+\textbf{LuckySpec} reduces this cost without additional training.
+Its pruning rule (\texttt{CoPrune}) retains a per-token core, reuses experts already in the window's core set, and selects additional experts by their aggregate routing weights.
+An optional verifier (\texttt{DriftGuard}) relaxes draft acceptance using a protected vocabulary mask and a bounded ledger of discounted clipped log-probability deficits.
+On a single RTX PRO 6000 Blackwell GPU running a 125B MoE model (Qwen3.8-125B, 512 experts, top-10), the pruning-only mode (\texttt{LuckySpec-Prune}) increases decode throughput by \textbf{18.7--20.1\%} over unpruned speculative decoding on GSM8K, HumanEval, and MATH-500 ($488.9 \to 583.4$, $549.4 \to 659.6$, and $493.4 \to 585.7\text{ tok/s}$).
+The corresponding correct counts are $1{,}138/1{,}319$, $154/164$, and $369/500$, compared with $1{,}137/1{,}319$, $152/164$, and $368/500$ for the unpruned reference.
+The relaxed mode (\texttt{LuckySpec-Full}) provides additional throughput (up to $619$--$712\text{ tok/s}$ standalone and $635$--$715\text{ tok/s}$ with a distilled MTP drafter) under workload-dependent accuracy trade-offs.
+On a 24\,GiB NVIDIA L4 (SM89) running Qwen4-35B-A3B in Strata with a distilled 32K-vocab MTP drafter ($N{=}4$), \texttt{LuckySpec-Prune} raises decode throughput on HumanEval-164, MATH-100, and GSM8K-100 by $5.9$--$12.3\%$ (MATH-100 decode time $350.2 \to 355.0\text{ s}$), keeping near-baseline accuracy ($89.0\%/68.0\%/96.0\%$ vs.\ $90.2\%/68.0\%/97.0\%$) and beating \texttt{MoE-Spec (trunc.)} on HumanEval and GSM8K ($85.4\%/92.0\%$, vs.\ $69.0\%$ MATH-100).
+Our zero-training \texttt{CoPrune+}/\texttt{DriftGuard+} extension adds position-discounted utility, anchor decay, fetch-cost pruning, a 16-byte GPU probe ($+5.6\%$ throughput vs.\ 1\,MiB CPU; $99$ vs.\ $89$ relaxed tokens), and pivot truncation---lifting zero-train L4 decode gains to $+20.8\%$--$+33.0\%$ ($93\%$ GSM8K in the full v2 config vs.\ $83\%$ in v1 distilled-drafter), cutting PCIe misses $-86.2\%$ within-run ($-80.0\%$ vs.\ unpruned) at $96\%$ GSM8K under a 5,120-slot L4 cache, and turning $B{=}8$ serving (first 8 B14 prompts, 1 run) from $-10.9\%$ into $+7.1\%$ over batch AR at $95.8\%$ GSM8K.
+\end{abstract}
+
+% ===========================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Speculative decoding~\cite{leviathan2023speculative,chen2023accelerating} and modern draft-side methods such as EAGLE-3~\cite{li2025eagle3}, DFlash~\cite{zlab2025dflash}, and native Multi-Token Prediction (MTP) heads~\cite{basalt2026} substantially accelerate single-stream LLM generation.
+Their verification efficiency relies on a classic roofline property of \emph{dense} Transformers: during batch-1 decoding, verifying $T$ candidate tokens reads each dense FFN weight matrix once from device DRAM, amortizing memory traffic across $T$ so that $T_{\text{verify}}(T) \approx T_{\text{verify}}(1)$ below the compute ridge point.
+
+Modern open-weight models, however, increasingly adopt \emph{ultra-sparse, fine-grained MoE} architectures---such as Qwen3-30B-A3B ($E{=}128, k{=}8$), Qwen3.5/3.8/4-35B-A3B ($E{=}256, k{=}8{+}1\text{ shared}$), and Qwen3.8-125B ($E{=}512, k{=}10{+}1\text{ shared}$).
+In this regime ($k / E \le 0.06$), parallel verification hits an expert-union bottleneck we term the \textbf{MoE Coupon-Collector Wall}: verifying a $T$-token window requires each MoE layer to fetch the \emph{union} $U_l(T) = \bigcup_{t=0}^{T-1} \calE_t$ of all distinct routed experts across the window, which serves as a direct proxy for routed-expert device memory traffic.
+For $E{=}512, k{=}10$ on a single RTX PRO 6000 Blackwell GPU (SM120, 96\,GiB GDDR7 device DRAM), expanding the verification window from $T{=}1$ (plain AR, $5.09\text{ ms/win}$, $10$ experts/layer) to $T_{\max}{=}8$ ($\bar{T}{=}5.47$, $34.80$ distinct experts/layer) and $T_{\max}{=}16$ ($\bar{T}{=}6.17$, $37.50$ distinct experts/layer) increases 48-layer verify latency by $+69.2\%$ ($8.61\text{ ms/win}$) and $+92.3\%$ ($9.79\text{ ms/win}$).
+As a result, unpruned speculative decode throughput peaks at $T_{\max}{=}8$ ($460.9\text{ tok/s}$ with profiling) and turns downward at $T_{\max}{\in}\{12,16\}$ ($437.4$--$438.2\text{ tok/s}$).
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../figures/out/fig1_pareto_125b.pdf}
+  \caption{\textbf{Per-Task Accuracy and Decode Throughput on Single-GPU Qwen3.8-125B (RTX PRO 6000 Blackwell SM120, 1,983 Benchmark Items).}
+  Across Full GSM8K ($n{=}1{,}319$), Full HumanEval ($n{=}164$), and Full MATH-500 ($n{=}500$), \texttt{LuckySpec-Prune} increases decode throughput by $+19.3\%$, $+20.1\%$, and $+18.7\%$ over unpruned speculative decoding while achieving $1{,}138/1{,}319$ ($86.3\%$), $154/164$ ($93.9\%$), and $369/500$ ($73.8\%$) correct answers vs.\ $1{,}137/1{,}319$ ($86.2\%$), $152/164$ ($92.7\%$), and $368/500$ ($73.6\%$) for the unpruned reference.
+  Trade-offs vary by task: \texttt{MoE-Spec (trunc., $B{=}19$)} reaches $74.4\%$ at $600\text{ tok/s}$ on MATH-500 vs.\ $73.8\%$ at $586\text{ tok/s}$ for \texttt{LuckySpec-Prune}, whereas \texttt{MoE-Spec (trunc.)} scores $84.8\%$ ($B{=}19$) and $81.8\%$ ($B{=}16$) on GSM8K-1319 vs.\ $86.3\%$ for \texttt{LuckySpec-Prune} and $86.2\%$ for unpruned speculation. Unshielded target-distribution proxy baselines (\texttt{Target log-ratio} and \texttt{Target prob.-floor/ratio}, each paired with \texttt{CoPrune}) trade code/math accuracy for higher throughput.}
+  \label{fig:pareto}
+\end{figure*}
+
+This memory-traffic growth exposes two coupled challenges during sparse MoE verification:
+\begin{itemize}[leftmargin=1.3em, itemsep=2pt]
+  \item \textbf{Relaxed acceptance alone increases expert fetches.} Relaxed verifiers~\cite{bachmann2025judge,holsman2025fuzzy,sun2026judi} aim to lengthen accepted spans, which increases the mean verification window length $\bar{T}$. In our controlled Blackwell ablation (Section~\ref{sec:eval}), enabling \texttt{DriftGuard} without expert pruning raises $\bar{T}$ ($5.47 \to 6.05$) and accepted length ($4.46 \to 5.04$), inflating distinct experts per layer ($34.8 \to 37.6$) and verify latency ($8.72 \to 9.25\text{ ms/win}$, $+6.1\%$), limiting Bilingual-14 decode gain to $+6.5\%$ ($460.6 \to 490.8\text{ tok/s}$).
+  \item \textbf{Global truncation risks outlier-token starvation, while unshielded relaxation permits critical-token substitutions.} Global top-$B$ expert truncation (the truncation variant of MoE-Spec~\cite{moespec2026}, without shortlist substitution) caps each layer at $B$ experts without per-token protection; in our evaluated truncation configurations, outlier tokens can lose their routed experts, reducing Full GSM8K-1319 accuracy to $84.8\%$ ($B{=}19$) and $81.8\%$ ($B{=}16$) vs.\ $86.3\%$ for \texttt{LuckySpec-Prune}, and collapsing to $70.0\%$--$73.5\%$ at tight budgets ($B{\in}\{10,12\}$). Conversely, unshielded single-step target-distribution proxy rules allow low-deficit swaps on digits, operators, or control syntax, dropping HumanEval ($90.85\%$), MATH-500 ($71.8\%$--$72.0\%$), and a 100-item MATH-500 subset at a 4,096-token cap ($80/100$ vs.\ $88/100$ unpruned).
+\end{itemize}
+
+We address both bottlenecks with \textbf{LuckySpec}, a training-free verification framework with two modular components:
+\begin{enumerate}[leftmargin=1.3em, itemsep=2pt]
+  \item \textbf{Expert-Union Analysis (Section~\ref{sec:wall}):} Under i.i.d.\ routing, we derive the expected distinct-expert count and uniform upper bound across $E{\in}\{128,256,512\}$, connect $|U_l(T)|$ as a memory-traffic proxy to an approximate verify-latency model, and profile all 48 layers of Qwen3.8-125B on Blackwell SM120.
+  \item \textbf{\texttt{CoPrune}: Window-Aware Core-Anchored Expert Pruning (Section~\ref{sec:prune}):} We prove (Theorem~\ref{thm:coprune}) that retaining each token's original top-$\kmin$ routed core experts, admitting all other window occurrences of core experts at zero marginal expert-weight fetch cost, selecting residual experts by aggregate normalized routing utility $U(e) \ge \wmin$, and renormalizing kept routing weights optimizes the routing-weight Lagrangian objective while preserving per-token weight sums. We co-design single-CTA SMEM planning (\texttt{resident\_plan\_kernel}) and zero-skipping PDL combine (\texttt{combine4\_pdl<true>}) on SM120.
+  \item \textbf{\texttt{DriftGuard}: Protected-Vocabulary and Bounded-Ledger Verification (Section~\ref{sec:driftguard}):} We prove (Proposition~\ref{prop:redzone} \& Theorem~\ref{thm:ledger}) that a bidirectional protected-vocabulary mask enforces token-level agreement with the verifier's pick on listed symbolic/numeric/control categories, while an $O(1)$-memory leaky-integrator ledger bounds the discounted sum, sliding-window sum, and amortized asymptotic rate of clipped log-probability deficits. A match-skipping \texttt{float4} GPU probe avoids scanning logits on exact draft matches.
+  \item \textbf{Empirical Evaluation Across Models, Engines, GPUs, and Drafters (Section~\ref{sec:eval}):} We evaluate end-to-end decoding across two independent C++/CUDA engines and two GPU architectures: Basalt on Blackwell SM120 for Qwen3.8-125B ($2{,}083$ graded evaluations across Full GSM8K, Full HumanEval, Full MATH-500, and MATH-Hard-4K) and Qwen3.8/3.6-35B-A3B ($864$ graded items plus \texttt{LLR-MTP}/DFlash/\texttt{LLR} stacking), and Strata on Ada Lovelace NVIDIA L4 (SM89, 24\,GiB GDDR6) for Qwen4-35B-A3B across standalone native MTP, distilled \texttt{LLR-MTP-32K}, causal \texttt{EchoRoute} stacking, and our zero-training \texttt{CoPrune+}/\texttt{DriftGuard+} extensions covering 16-byte GPU probing, 5,120-slot partial-VRAM PCIe offload (\texttt{CoPrune-Cost}), and $B{\in}\{4,8\}$ concurrent speculative serving (\texttt{Batch-CoPrune+}). We additionally characterize FFN dispatch in PyTorch BF16 microbenchmarks ($256\mathrm{E}$ and $128\mathrm{E}$) and unpruned N-gram speculation overhead in unmodified vLLM 0.34.0.
+\end{enumerate}
+
+% ===========================================================================
+\section{Expert-Union Growth in Sparse MoE Verification}
+\label{sec:wall}
+
+Consider an MoE layer with $E$ routed experts, top-$k$ routing per token, and a verification window of $T$ tokens $\{x_0, \dots, x_{T-1}\}$. Let $\calE_t \subset \{0,\dots,E{-}1\}$ ($|\calE_t|{=}k$) be the experts selected by token $t$, and let $U(T) = \bigcup_{t=0}^{T-1} \calE_t$ be the set of distinct experts activated across the window.
+
+\begin{proposition}[Expected Expert Union Under i.i.d.\ Routing]
+\label{prop:wall}
+Let $q_e \in [0,1]$ denote the marginal probability that a token activates expert $e$ ($\sum_{e=1}^E q_e = k$). Under i.i.d.\ routing across a window of $T$ tokens, the expected number of distinct activated experts is
+\begin{equation}
+\begin{aligned}
+  \E\big[|U(T)|\big] &= \sum_{e=1}^{E}\Bigl(1 - (1 - q_e)^T\Bigr) \\
+  &\le E\left(1 - \left(1 - \frac{k}{E}\right)^T\right),
+\end{aligned}
+  \label{eq:coupon}
+\end{equation}
+with equality at uniform routing $q_e = k/E$.
+\end{proposition}
+
+\begin{proof}
+For each expert $e$, the indicator $Z_e = \mathbb{I}[e \in U(T)]$ equals $1$ iff at least one of the $T$ tokens selects $e$, giving $\Pr(Z_e{=}1) = 1 - (1 - q_e)^T$ under i.i.d.\ draws; linearity of expectation yields the first equality. Because $f(q) = 1 - (1-q)^T$ is concave on $[0,1]$, Jensen's inequality gives $\frac{1}{E}\sum_{e=1}^E f(q_e) \le f(\frac{1}{E}\sum_{e=1}^E q_e) = f(k/E)$, establishing the uniform upper bound.
+\end{proof}
+
+\paragraph{Approximate Latency Model and Memory-Traffic Proxy.}
+Let $B_{\mathrm{exp}}$ denote the weight footprint (bytes) of one routed expert and $\mathrm{BW}_{\mathrm{mem}}$ the effective device DRAM bandwidth. In the single-stream bandwidth-bound regime where average token reuse per loaded expert $\bar{m}(T) = Tk / |U(T)|$ lies well below the compute ridge point, $|U_l(T)|$ serves as a first-order proxy for layer-$l$ routed-expert weight traffic, yielding the approximate verify-latency model
+\begin{equation}
+  T_{\mathrm{verify}}(T) \approx T_{\mathrm{attn+sh}}(T) + \sum_{l=0}^{L-1} \frac{B_{\mathrm{exp}}}{\mathrm{BW}_{\mathrm{mem}}} \cdot |U_l(T)|,
+  \label{eq:latency_wall}
+\end{equation}
+where $T_{\mathrm{attn+sh}}(T)$ aggregates attention, shared-expert, dense-projection, and launch overheads. Real Zipfian and context-correlated routing lowers $|U_l(T)|$ below the i.i.d.\ uniform bound while retaining steep growth with $T$; when window length $T$ varies dynamically across steps, evaluating Eq.~\eqref{eq:coupon} at each window's realized $T$ and averaging matches the variable-window regime.
+
+\paragraph{Empirical Profile on Blackwell SM120.}
+Figure~\ref{fig:wall} plots the fixed-$T{=}T_{\max}$ i.i.d.\ uniform reference alongside real 48-layer per-layer hardware telemetry (\texttt{BASALT\_R2\_PROFILE=1}) on an RTX PRO 6000 Blackwell GPU (96\,GiB GDDR7 device DRAM, 100\% VRAM-resident Qwen3.8-125B NVFP4, 63.3\,GiB routed-expert footprint).
+Moving from plain AR ($T{=}1$, $5.09\text{ ms/win}$, $10$ experts/layer) to unpruned speculation inflates mean distinct experts per layer to $26.53$ at $T_{\max}{=}4$ ($\bar{T}{=}3.70$, $7.21\text{ ms}$), $34.80$ at $T_{\max}{=}8$ ($\bar{T}{=}5.47$, $8.72\text{ ms}$), $37.18$ at $T_{\max}{=}12$ ($\bar{T}{=}6.06$, $9.73\text{ ms}$), and $37.50$ at $T_{\max}{=}16$ ($\bar{T}{=}6.17$, $9.79\text{ ms}$, $+92.3\%$ verify latency vs.\ $T{=}1$).
+On high-acceptance code windows (HumanEval, $\bar{T}{=}7.41$), $|U_l(T)|$ reaches $46.0$ experts/layer ($60+$ on Layer 0).
+Per-layer profiling (Figure~\ref{fig:wall}b) shows higher routing dispersion in boundary layers ($l{\in}\{0,1,46,47\}$) and QSA-adjacent layers ($l{\in}\{12,18,22,28,34,38\}$) than in interior GDN layers.
+Because verify latency rises faster than accepted tokens beyond $T_{\max}{=}8$, unpruned profiled decode throughput peaks at $T_{\max}{=}8$ ($460.9\text{ tok/s}$) and drops to $437.4$--$438.2\text{ tok/s}$ at $T_{\max}{\in}\{12,16\}$ (Figure~\ref{fig:wall}c).
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../figures/out/fig2_coupon_collector_wall.pdf}
+  \caption{\textbf{Empirical Expert-Union Growth on Blackwell RTX PRO 6000 (Qwen3.8-125B, 48 Layers, Profiler Enabled).} \emph{(a)} Fixed-$T{=}T_{\max}$ i.i.d.\ uniform routing reference (Prop.~\ref{prop:wall}) vs.\ measured mean distinct experts $|U(T)|$ (proxy for routed-expert memory traffic) across $T_{\max}{\in}\{1,4,8,12,16\}$ (realized $\bar{T}{\in}\{1.0, 3.70, 5.47, 6.06, 6.17\}$): \texttt{LuckySpec-Prune} and \texttt{LuckySpec-Full} ($\Dmax{=}3.0$) reduce loaded experts to $52.9\%$ ($18.8/35.5$) and $41.6\%$ ($15.7/37.7$) of each run's pre-pruning expert count at $T_{\max}{=}8$. \emph{(b)} Measured 48-layer $|U_\ell|$ profile at $T_{\max}{=}8$ showing protected boundary layers ($l{\in}\{0,1,46,47\}$) and QSA-adjacent spikes. \emph{(c)} Profiled decode throughput vs.\ $T_{\max}$ on Bilingual-14: unpruned speculation turns over above $T_{\max}{=}8$ ($461 \to 437\text{ tok/s}$).}
+  \label{fig:wall}
+\end{figure*}
+
+% ===========================================================================
+\section{\texttt{CoPrune}: Window-Aware Core-Anchored Expert Pruning}
+\label{sec:prune}
+
+To reduce routed-expert weight fetches during verification without modifying stored model weights, we formulate verification-window expert selection directly over each layer's routing weights.
+
+\subsection{Formulation and Routing-Weight Optimality}
+Fix an interior MoE layer $l \in [\mathrm{protect\_head},\, L - \mathrm{protect\_tail})$ and a verification window of $T$ tokens. Token $t \in \{0,\dots,T{-}1\}$ selects top-$k$ pairs $\{(e_{t,j}, w_{t,j})\}_{j=0}^{k-1}$ with non-negative weights $w_{t,j} \ge 0$, positive total weight $S_t = \sum_{j=0}^{k-1} w_{t,j} > 0$, normalized weight $\wnorm(t,j) = w_{t,j} / S_t$, and descending intra-token rank $r(t,j) \in \{0,\dots,k{-}1\}$ (with deterministic tie-breaking by slot index).
+
+\begin{enumerate}[leftmargin=1.3em, itemsep=2pt]
+  \item \textbf{Per-Token Core Floor ($\kmin$):} Each token unconditionally preserves its top-$\kmin$ original routed experts $\calC_t = \{e_{t,j} : r(t,j) < \kmin\}$ (assuming $\sum_{j \in \calC_t} w_{t,j} > 0$). Define the \emph{window core union}
+  \begin{equation}
+    \calE_{\mathrm{core}} = \bigcup_{t=0}^{T-1} \calC_t = \big\{e : \mathrm{core\_freq}(e) \ge 1\big\}.
+  \end{equation}
+  \item \textbf{Aggregate Window Utility:} For every expert $e \in U(T)$, define its aggregate normalized routing utility
+  \begin{equation}
+    U(e) = \sum_{t=0}^{T-1} \sum_{j:\, e_{t,j}=e} \wnorm(t, j).
+    \label{eq:win_util}
+  \end{equation}
+  \item \textbf{\texttt{CoPrune} Admission Rule:} Entry $(t,j)$ with expert $e = e_{t,j}$ is admitted ($m_{t,j}=1$) if and only if
+  \begin{equation}
+    m_{t,j} = \mathbb{I}\Big[\, r(t,j) < \kmin \;\lor\; e \in \calE_{\mathrm{core}} \;\lor\; U(e) \ge \wmin \,\Big].
+    \label{eq:coprune_rule}
+  \end{equation}
+  \item \textbf{Routing-Weight Renormalization:} Let $K_t = \{j : m_{t,j}=1\}$ with positive retained weight $\sum_{i \in K_t} w_{t,i} > 0$. Kept weights are rescaled to preserve each token's weight sum $S_t$:
+  \begin{equation}
+    \hat{w}_{t,j} =
+    \begin{cases}
+      w_{t,j} \cdot \dfrac{S_t}{\sum_{i \in K_t} w_{t,i}}, & j \in K_t, \\
+      0, & j \notin K_t.
+    \end{cases}
+    \label{eq:l1_renorm}
+  \end{equation}
+\end{enumerate}
+
+\begin{theorem}[Routing-Weight Optimality, Core Reuse, and Perturbation Bound]
+\label{thm:coprune}
+Suppose $w_{t,j} \ge 0$, $S_t > 0$, $\sum_{i \in K_t} w_{t,i} > 0$ for every $t \in \{0,\dots,T{-}1\}$, and each distinct loaded expert incurs equal weight-fetch cost $B_{\mathrm{exp}}$:
+\begin{enumerate}[label=(\alph*), leftmargin=1.5em, itemsep=2pt]
+  \item \textbf{Zero Marginal Weight-Fetch Cost for Core-Anchored Free Reuse:} Any admission policy satisfying the core floor $\calC_t \subseteq K_t$ ($\forall t$) must load all $e \in \calE_{\mathrm{core}}$. Admitting every non-core entry $(t,j)$ with $e_{t,j} \in \calE_{\mathrm{core}}$ incurs zero marginal expert-weight fetch cost ($\Delta\mathrm{weight\text{-}fetch} = 0$, with compute and activation movement accounted separately) while increasing retained normalized routing mass by $\wnorm(t,j) \ge 0$.
+  \item \textbf{Optimality Under the Routing-Weight Objective:} Let $\calE_{\mathrm{tail}} = U(T) \setminus \calE_{\mathrm{core}}$. Given the mandatory core union $\calE_{\mathrm{core}}$ and equal expert weight-fetch costs, \texttt{CoPrune} maximizes retained normalized routing mass minus a per-expert penalty $\wmin > 0$:
+  \begin{equation}
+    \max_{S \subseteq \calE_{\mathrm{tail}}} \sum_{e \in S} U(e) - \wmin |S|
+  \end{equation}
+  is attained by $S^* = \{e \in \calE_{\mathrm{tail}} : U(e) \ge \wmin\}$. Under a hard residual budget of $M \in \{0,\dots,|\calE_{\mathrm{tail}}|\}$ experts (taking $\emptyset$ for $M{=}0$), selecting the $M$ highest-utility residual experts with deterministic tie-breaking solves the constrained problem $\max_{|S| \le M} \sum_{e \in \calE_{\mathrm{core}} \cup S} U(e)$.
+  \item \textbf{Weight-Sum Preservation \& $L_2$ Perturbation Bound:} Let $y_t = \sum_{j=0}^{k-1} w_{t,j} f_{e_{t,j}}(x_t)$, $\hat{y}_t = \sum_{j \in K_t} \hat{w}_{t,j} f_{e_{t,j}}(x_t)$, and $\epsilon_t = \sum_{j \notin K_t} \wnorm(t,j) \in [0,1)$. Renormalization preserves the sum of each token's routing weights ($\sum_{j \in K_t} \hat{w}_{t,j} = S_t$). If $\epsilon_t = 0$, then $\hat{y}_t = y_t$ identically; if $\epsilon_t > 0$, then
+  \begin{equation}
+  \begin{aligned}
+    \|\hat{y}_t - y_t\|_2 &= S_t \epsilon_t \|\mu_{\mathrm{kept},t} - \mu_{\mathrm{drop},t}\|_2 \\
+    &\le 2 S_t \epsilon_t \max_{0 \le j < k} \|f_{e_{t,j}}(x_t)\|_2,
+  \end{aligned}
+    \label{eq:l2_bound}
+  \end{equation}
+  where $\mu_{\mathrm{kept},t} = \hat{y}_t / S_t$ and $\mu_{\mathrm{drop},t} = \epsilon_t^{-1}\sum_{j \notin K_t} \wnorm(t,j) f_{e_{t,j}}(x_t)$ are convex combinations of expert outputs.
+\end{enumerate}
+\end{theorem}
+
+\begin{proof}
+\emph{(a)} Every $e \in \calE_{\mathrm{core}}$ is fetched once by grouped execution. Appending a non-core token occurrence $(t,j)$ with $e_{t,j} \in \calE_{\mathrm{core}}$ does not increase $|U_{\mathrm{kept}}(T)|$, adding $0$ bytes of expert-weight reads and $\wnorm(t,j) \ge 0$ routing mass.
+\emph{(b)} Once $e \in \calE_{\mathrm{tail}}$ is loaded, admitting all its window occurrences yields utility $U(e)$ for one expert fetch. Hence $\sum_{e \in S} (U(e) - \wmin)$ separates across $e \in \calE_{\mathrm{tail}}$ and is maximized by $S^* = \{e : U(e) \ge \wmin\}$. Under a cardinality constraint $|S| \le M$, non-negativity of $U(e)$ and equal unit costs imply that selecting the top-$M$ residual experts by descending $U(e)$ with deterministic tie-breaking (and $\emptyset$ for $M{=}0$) is globally optimal for the routing-weight objective.
+\emph{(c)} By Eq.~\eqref{eq:l1_renorm}, $\sum_{j \in K_t} \hat{w}_{t,j} = S_t$. When $\epsilon_t = 0$, $K_t$ retains all positive-weight slots so $\hat{w}_{t,j} = w_{t,j}$ and $\hat{y}_t = y_t$. When $\epsilon_t > 0$, $y_t/S_t = (1-\epsilon_t)\mu_{\mathrm{kept},t} + \epsilon_t\mu_{\mathrm{drop},t}$ while $\hat{y}_t/S_t = \mu_{\mathrm{kept},t}$, giving $\hat{y}_t - y_t = S_t\epsilon_t(\mu_{\mathrm{kept},t} - \mu_{\mathrm{drop},t})$, and the triangle inequality yields Eq.~\eqref{eq:l2_bound}.
+\end{proof}
+
+\begin{corollary}[Generalized Window Utility and Heterogeneous Fetch Cost---\texttt{CoPrune+}]
+\label{cor:coprune_plus}
+Assign each window position $t \in \{0,\dots,T{-}1\}$ a survival discount $\lambda_t \in (0,1]$ (e.g., $\lambda_t = \lambda^t$), a position- and layer-dependent core floor $k_{\min}^{(l)}(t) \in [1,k]$ (giving exact anchor preservation $k_{\min}^{(l)}(0){=}k$, decaying draft floors $k_{\min}^{(l)}(t) \ge k_{\mathrm{tail}}$, and $+1$ core boost on periodic attention-adjacent layers), a window-length-normalized penalty $\wmin(T) = \wmin \cdot \bigl(\sum_{t<T}\lambda_t\bigr) / \bigl(\sum_{t<T_{\mathrm{ref}}}\lambda_t\bigr)$, and each expert $e$ a non-negative marginal fetch cost $c(e) \ge 0$. Defining discounted utility $U_\lambda(e) = \sum_{t=0}^{T-1}\sum_{j:\, e_{t,j}=e} \lambda_t \wnorm(t,j)$ and generalized core union $\calE_{\mathrm{core}} = \bigcup_t \{e_{t,j} : r(t,j) < k_{\min}^{(l)}(t)\}$, the separable Lagrangian
+\begin{equation}
+  \max_{S \subseteq \calE_{\mathrm{tail}}} \sum_{e \in S} \Bigl(U_\lambda(e) - \wmin(T)\, c(e)\Bigr)
+  \label{eq:coprune_plus}
+\end{equation}
+is maximized by $S^* = \{e \in \calE_{\mathrm{tail}} : U_\lambda(e) \ge \wmin(T)\, c(e)\}$, while preserving Theorem~\ref{thm:coprune}(a,c). Setting $c(e){=}c_{\mathrm{res}} \in [0,1]$ for VRAM-resident experts and $c(e){=}1$ for PCIe-offloaded experts yields \textbf{\texttt{CoPrune-Cost}} ($c_{\mathrm{res}}{=}0$ admits all resident experts at zero PCIe cost and prunes only low-utility PCIe misses). Replacing $t$ with per-stream relative position $(t - t_{\mathrm{anchor}}(b))$ across $B$ concurrent streams yields \textbf{\texttt{Batch-CoPrune+}}. Setting $\lambda_t{=}1$, $k_{\min}^{(l)}(t){=}\kmin$, $c(e){=}1$, and $B{=}1$ recovers Theorem~\ref{thm:coprune} identically.
+\end{corollary}
+
+\paragraph{Verifier Semantics and Non-Causality.}
+\texttt{LuckySpec-Prune} accepts draft tokens only when they match the pruned window verifier's picks. Because Eq.~\eqref{eq:coprune_rule} aggregates routing weights across the entire verification window, the window-wide pruning rule can make an earlier verifier pick depend on later draft tokens; consequently, \texttt{LuckySpec-Prune} is an approximate verifier rather than an unpruned-equivalent exact verifier. We use unpruned autoregressive decoding as a benchmark reference throughout Section~\ref{sec:eval}.
+
+\paragraph{Relation to MoE-Spec~\cite{moespec2026}.}
+MoE-Spec caps each layer to a global expert budget $B$; its full design (§3.3) also includes \emph{shortlist substitution}, which replaces dropped experts from within the selected budget so that every token still executes $k$ experts whenever $B \ge k$. In contrast, \texttt{CoPrune} protects each token's original routed top-$\kmin$ experts without substituting unrouted experts, adds boundary-layer protection ($\mathrm{protect\_head/tail} \in \{1,2\}$), and adapts expert counts dynamically to window size $T$ via $\wmin$. Our empirical comparisons in Section~\ref{sec:eval} evaluate the global top-$B$ \emph{truncation} variant of MoE-Spec (without shortlist substitution), and all observed token-starvation effects are scoped to that evaluated truncation configuration.
+
+\subsection{CUDA Kernel Co-Design}
+We implement \texttt{CoPrune} inside a single 256-thread CUDA block (\texttt{resident\_plan\_kernel}) launched via Blackwell Programmatic Dependent Launch (PDL) directly after router top-$k$ writes:
+(1)~all $n = Tk \le 256$ entries reside in $12.3\text{ KB}$ of shared memory, computing intra-token ranks, $\calE_{\mathrm{core}}$, $U(e)$, Eq.~\eqref{eq:coprune_rule}, weight renormalization, and deduplicated expert-group pointers in one $<3\,\mu\text{s}$ kernel with zero host synchronization;
+(2)~pruned entries are excluded from the grouped NVFP4 MMA schedule;
+(3)~\texttt{combine4\_pdl<true>} checks \texttt{if (we != 0.0f)} to skip zero-weight partial reads and triggers next-layer weight prefetching via \texttt{pdl\_launch\_dependents()}.
+For dense-stack MoEs (\texttt{qwen35moe}), \texttt{window\_prune\_kernel} marks pruned slots \texttt{idx[p]=-1}, causing \texttt{gate\_up\_kernel} and \texttt{down\_kernel} CTAs to exit before loading expert weights.
+The same single-CTA 256-thread pruning rule, \texttt{-1} slot exclusion in both warp-level ($T \le 4$) and block-level resident planners, and zero-weight-skipping combine kernel port directly to CUDA-Graph-captured \texttt{Strata} on Ada Lovelace SM89 (\texttt{k\_luckyspec\_window\_prune\_v2}, \texttt{resident\_plan\_kernel}, and \texttt{combine\_k10\_vec4} with \texttt{if (w != 0.0f)}), supporting up to $64$ rows ($512$ entries) for small-batch \texttt{Batch-CoPrune+} and reading the per-layer VRAM residency array for \texttt{CoPrune-Cost} with zero host synchronization.
+
+% ===========================================================================
+\section{\texttt{DriftGuard}: Protected-Vocabulary and Bounded-Ledger Verification}
+\label{sec:driftguard}
+
+\subsection{Motivation: Unshielded Target-Distribution Relaxation}
+Training-free relaxed verifiers such as FSD~\cite{holsman2025fuzzy} and JuDi~\cite{sun2026judi} accept mismatched draft tokens when draft-vs-target distributional divergence falls below a threshold.
+Even when single-step divergence or target probability deficit is small, however, substituting a semantically sensitive token (e.g., swapping digits \texttt{18} and \texttt{12} when $p_t(\texttt{18}){=}0.52, p_t(\texttt{12}){=}0.40$, clipped log-probability deficit $0.26\text{ nats}$) can derail multi-step math or code trajectories.
+In our controlled 125B evaluation (Section~\ref{sec:eval}, Figure~\ref{fig:dg_anatomy}), unshielded single-step target-distribution proxy rules paired with \texttt{CoPrune} relax up to $9.94\%$ of tokens, dropping accuracy on our 100-item MATH-500 Level 4--5 stress test (4,096-token generation cap) from $88/100$ down to $80/100$ (with peak ledger $7.66$) and reducing HumanEval-164 pass@1 to $90.85\%$.
+
+\subsection{Five-Gate Architecture and Formal Bounds}
+\texttt{DriftGuard} evaluates each draft token $d_t$ against the verifier's pick $y_t$ sequentially through five training-free gates (Algorithm~\ref{alg:driftguard}):
+\begin{itemize}[leftmargin=1.3em, itemsep=2pt]
+  \item \textbf{Gate 1 (Bidirectional Red-Zone Mask):} A deterministic offline mask $\calR \subset \calV$ (built once in $<20\text{ ms}$) covers the following listed vocabulary categories: ASCII digits, math/logic/comparison/code operators, Python multi-space indentation ($\ge 2$ spaces), listed control/negation keywords (\texttt{not}, \texttt{if}, \texttt{return}, \dots), listed CJK fullwidth digits and negation/numeral codepoints (\texttt{U+4E0D}, \texttt{U+6CA1}, \texttt{U+975E}, \texttt{U+96F6}--\texttt{U+4EBF}), EOS/special tokens, and active tool-call spans. On Qwen3.8-125B, $|\calR| = 16{,}410 / 248{,}320$ ($6.6\%$). Relaxation is blocked whenever $d_t \in \calR \lor y_t \in \calR$.
+  \item \textbf{Gate 2 (Target Sharpness Guard):} Block if $p_t(y_t) \ge \tau_{\mathrm{sharp}}$.
+  \item \textbf{Gate 3 (Support Rank \& Ratio Floor):} Require $\mathrm{rank}_t(d_t) \le R_{\max}$, $p_t(d_t) \ge p_{\min}$, and $p_t(d_t) \ge \alpha\, p_t(y_t)$.
+  \item \textbf{Gate 4 (Anchor Spacing):} Cap consecutive relaxed tokens at $c_t < m_{\mathrm{consec}}$; every exact match or window-end bonus token resets $c_t \leftarrow 0$.
+  \item \textbf{Gate 5 ($O(1)$ Leaky-Integrator Deficit Ledger):} Track a single scalar $L_t \ge 0$ with decay $\gamma \in (0,1)$ and stepwise \emph{clipped log-probability deficit} $s_t = \max\!\big(0, \ln \frac{p_t(y_t)}{p_t(d_t)}\big)$. Relax only if $\gamma L_{t-1} + s_t \le \Dmax$.
+\end{itemize}
+
+\begin{algorithm}[t]
+\caption{DriftGuard Window Verification (\texttt{accept\_drafts})}
+\label{alg:driftguard}
+\begin{algorithmic}[1]
+\Require Drafts $d_{0:T-2}$, verifier picks $y_{0:T-1}$, Red-Zone $\calR$, state $(L, c)$
+\State $a \leftarrow 0$
+\While{$a < T - 1$}
+  \If{$d_a = y_a$}
+    \State $c \leftarrow 0;\; L \leftarrow \gamma L$ \Comment{Exact match: hard anchor}
+  \Else
+    \If{$\mathrm{in\_tool\_call} \lor d_a \in \calR \lor y_a \in \calR$} \textbf{break} \EndIf \Comment{Gate 1}
+    \State $(p_d, p_y, r_d) \leftarrow \mathrm{DriftProbeGPU}(a)$ \Comment{Zero cost on matches}
+    \If{$p_y \ge \tau_{\mathrm{sharp}}$} \textbf{break} \EndIf \Comment{Gate 2}
+    \If{$r_d > R_{\max} \lor p_d < p_{\min} \lor p_d < \alpha p_y$} \textbf{break} \EndIf \Comment{Gate 3}
+    \If{$c \ge m_{\mathrm{consec}}$} \textbf{break} \EndIf \Comment{Gate 4}
+    \State $s \leftarrow \max(0, \ln(p_y / p_d));\; L' \leftarrow \gamma L + s$
+    \If{$L' > \Dmax$} \textbf{break} \EndIf \Comment{Gate 5}
+    \State $y_a \leftarrow d_a;\; L \leftarrow L';\; c \leftarrow c + 1$
+  \EndIf
+  \State $a \leftarrow a + 1$
+\EndWhile
+\State $c \leftarrow 0;\; L \leftarrow \gamma L$ \Comment{Bonus token $y_a$ is always the verifier's pick}
+\State \Return $(a,\; y_{0:a})$
+\end{algorithmic}
+\end{algorithm}
+
+\begin{proposition}[Local Agreement on Protected Vocabulary]
+\label{prop:redzone}
+Under Gate 1 ($d_t \notin \calR \land y_t \notin \calR$ on every relaxed step), conditional on the current generated prefix $\hat{x}_{<t}$, the Red-Zone shield enforces token-level agreement with the verifier's pick ($\hat{x}_t = y_t$) whenever either candidate ($d_t$ or $y_t$) belongs to the protected vocabulary $\calR$ defined by the listed categories above.
+\end{proposition}
+
+\begin{theorem}[$O(1)$ Clipped Log-Probability Deficit Ledger Bounds]
+\label{thm:ledger}
+Let $L_0 = 0$, $s_t = \mathbb{I}[\hat{x}_t \neq y_t]\max\!\big(0, \ln\frac{p_t(y_t)}{p_t(\hat{x}_t)}\big)$ be the stepwise clipped log-probability deficit, and $L_t = \gamma L_{t-1} + s_t$ with $\gamma \in (0,1)$. Under Algorithm~\ref{alg:driftguard}, for every generation horizon $N \ge 1$:
+\begin{enumerate}[label=(\alph*), leftmargin=1.5em, itemsep=2pt]
+  \item \textbf{Stepwise Deficit Cap:} Every relaxed token satisfies $s_t \le s_{\max} := \min\!\big(\ln \alpha^{-1},\, \ln(\tau_{\mathrm{sharp}}/p_{\min})\big)$.
+  \item \textbf{Discounted Sum \& Sliding-Window Bound:} $L_t = \sum_{i=1}^t \gamma^{t-i} s_i \le \Dmax$ for all $t \ge 1$ in $O(1)$ state. Over any contiguous window of $W$ tokens ending at $t$,
+  \begin{equation}
+    \sum_{i=t-W+1}^{t} s_i \le \gamma^{-(W-1)} \Dmax.
+    \label{eq:burst_bound}
+  \end{equation}
+  \item \textbf{Amortized Asymptotic Deficit Rate:} Summing $s_t = L_t - \gamma L_{t-1}$ from $t{=}1$ to $N$ yields
+  \begin{equation}
+  \begin{aligned}
+    \frac{1}{N}\sum_{t=1}^{N} s_t &= \frac{L_N + (1-\gamma)\sum_{t=1}^{N-1} L_t}{N} \\
+    &\le (1 - \gamma) \Dmax + \frac{\gamma \Dmax}{N}.
+  \end{aligned}
+    \label{eq:asymp_rate}
+  \end{equation}
+\end{enumerate}
+\end{theorem}
+
+\begin{proof}
+\emph{(a)} Gate 2 gives $p_t(y_t) < \tau_{\mathrm{sharp}}$ and Gate 3 gives $p_t(\hat{x}_t) \ge \max(p_{\min}, \alpha p_t(y_t))$, bounding $\ln(p_t(y_t)/p_t(\hat{x}_t))$.
+\emph{(b)} $L_t \le \Dmax$ holds by induction since $L_0{=}0 \le \Dmax$, exact/bonus steps multiply by $\gamma < 1$, and Gate 5 rejects any relaxation with $\gamma L_{t-1} + s_t > \Dmax$. Since $\gamma^{t-i} \ge \gamma^{W-1}$ for $i \in [t-W+1, t]$ and $s_i \ge 0$, $\gamma^{W-1}\sum_{i=t-W+1}^t s_i \le L_t \le \Dmax$, giving Eq.~\eqref{eq:burst_bound}.
+\emph{(c)} Telescoping $\sum_{t=1}^N (L_t - \gamma L_{t-1}) = L_N + (1-\gamma)\sum_{t=1}^{N-1} L_t$ with $L_0=0$ and $0 \le L_t \le \Dmax$ yields Eq.~\eqref{eq:asymp_rate}.
+\end{proof}
+
+\noindent The ledger bounds the discounted sum and amortized rate of clipped log-probability deficits along the generated trajectory, while Gate 1 enforces local agreement on $\calR$. We assess downstream task accuracy empirically in Section~\ref{sec:eval}.
+
+\paragraph{Match-Skipping GPU Probe and \texttt{DriftGuard+} Extensions.}
+Computing softmax and exact rank over $V{=}248{,}320$ logits for every verified row would add substantial memory traffic. Because $\sim 80\%$ of draft rows match the verifier pick ($d_t = y_t$) and never query Gates 2--5, our Basalt CUDA probe checks \texttt{if (q\_id == p\_id) return;} in thread 0 and exits immediately, performing vectorized \texttt{float4} two-pass max/exp/rank reduction only on mismatched rows.
+In \textbf{\texttt{DriftGuard+}} (implemented on Strata SM89), we add three zero-training refinements that eliminate host logits transfers and protect arithmetic precision on pruned bonus rows:
+(1)~\textbf{Red-Zone-First + 16-Byte Single-CTA GPU Probe (\texttt{k\_driftguard\_probe}):} Gate 1 and context locks execute on CPU ($\sim 1\text{ ns}$) before launching any probe; on remaining mismatches, a single-CTA 256-thread CUDA kernel computes $(p_d, p_y, r_d, \Delta_{12})$ on-device and copies back only $16\text{ bytes}$ (vs.\ $1\text{ MiB}$ full-row FP32 host readback);
+(2)~\textbf{Quantifier \& $O(1)$ Math-Span Context Shield:} augments $\calR$ with $28$ English arithmetic quantifiers (\texttt{half}, \texttt{twice}, \texttt{total}, \texttt{remaining}, \dots; $|\calR|{=}17{,}699/248{,}320$ on Qwen4) and locks relaxation inside equation and $\backslash$\texttt{boxed\{\}} spans via a 1-bit enter/exit mask;
+(3)~\textbf{Zero-Extra-Forward Pivot Truncation (\texttt{PivotTrunc}):} on a pruned bonus row ($a \ge 1$) where \texttt{CoPrune+} may perturb a near-tied argmax, if the probe's top-1/top-2 logit margin satisfies $\Delta_{12} < \tau_{\mathrm{piv}}$ and $y_a \in \calR$ (or math-span lock is active), the window truncates to $a{-}1$ so the next verification round recomputes that critical token as an unpruned exact anchor ($k_{\min}(0){=}k$) with zero extra forward passes.
+
+% ===========================================================================
+\section{Experimental Evaluation}
+\label{sec:eval}
+
+\subsection{Experimental Setup}
+\textbf{Hardware \& Engines.} Experiments span two GPU architectures and four engine roles:
+(i)~Basalt~\cite{basalt2026} (NVFP4 experts, 100\% VRAM-resident, native MTP) on a single NVIDIA RTX PRO 6000 Blackwell Server Edition (96\,GiB GDDR7 device DRAM, SM120) for end-to-end 125B and 35B experiments;
+(ii)~Strata~\cite{strata2026} (\texttt{q4\_lite} CUDA-Graph engine) on a single NVIDIA L4 (24\,GiB GDDR6 device DRAM, Ada Lovelace SM89, 300\,GB/s) for end-to-end Qwen4-35B-A3B evaluation across standalone native MTP, distilled \texttt{LLR-MTP-32K}, and causal \texttt{EchoRoute} stacking;
+(iii)~native PyTorch/Transformers (BF16, SM120) for router telemetry and isolated GPU MoE FFN microbenchmarks; and
+(iv)~unmodified vLLM 0.34.0~\cite{kwon2023vllm} (BF16, SM120) to characterize unpruned N-gram speculation cost on the tested workload.
+\textbf{Models \& Checkpoints.} We evaluate four sparse MoE families across specific quantized and BF16 artifacts:
+(i)~\textbf{Qwen3.8-125B} (\texttt{Qwen3.8-FN-NVFP4-DQ6\_K.basalt}, $L{=}48$, $E{=}512$, top-$10{+}1$ shared, hybrid 36 GDN + 12 QSA, $V{=}248\mathrm{K}$, native MTP, \texttt{--kv int8 --spec 8}; plus the distilled Q4-dense/Q2-expert \texttt{LLR-MTP} overlay in Table~\ref{tab:stacking});
+(ii)~\textbf{Qwen3.5/3.6/3.8-35B-A3B} ($L{=}40$, $E{=}256$, top-$8{+}1$ shared, hybrid GDN+GQA): \texttt{Qwen3.8-35B-A3B-Distill-NVFP4.basalt} for end-to-end Basalt runs (Table~\ref{tab:multimodel}), \texttt{Qwen3.6-35B-A3B-NVFP4.basalt} paired with the Qwen3.5-35B DFlash drafter (\texttt{hf\_qwen35\_35b\_dflash}, $s{=}16$) for stacking (Table~\ref{tab:stacking}), and HuggingFace \texttt{Qwen/Qwen3.5-35B-A3B} (BF16) for PyTorch telemetry and FFN microbenchmarks;
+(iii)~\textbf{Qwen4-35B-A3B} (\texttt{unsloth/Qwen4-35B-A3B-GGUF}, \texttt{UD-Q4\_K\_M}, $L{=}40$, $E{=}256$, top-$8{+}1$ shared, hybrid 3:1 GDN+QSA, $V{=}248\mathrm{K}$, 11.52\,GiB per-layer Engram token-embedding shard pre-warmed in host Linux RAM page cache), paired on NVIDIA L4 SM89 with both the official 248K-vocab \texttt{Q8\_0} native MTP sidecar (2.01\,GB) and the distilled 32K-vocab Q4 \texttt{LLR-MTP-32K} drafter (\texttt{wise\_a70}, $N{=}4$, Table~\ref{tab:l4_qwen4});
+(iv)~\textbf{Qwen3-30B-A3B} (HuggingFace \texttt{Qwen/Qwen3-30B-A3B-Instruct-2507}, $L{=}48$, $E{=}128$, top-$8$, pure GQA, no shared expert, BF16) for PyTorch microbenchmarks and the unmodified vLLM 0.34.0 N-gram control (\texttt{method=ngram}, \texttt{num\_speculative\_tokens=5}, \texttt{prompt\_lookup\_max=4}, yielding $T{=}6$).
+\textbf{Operating Modes \& Hyperparameters.} \textbf{LuckySpec} exposes two operating modes:
+(1)~\textbf{\texttt{LuckySpec-Prune}} (\texttt{CoPrune} only; accepts drafts matching the pruned window verifier's picks); and
+(2)~\textbf{\texttt{LuckySpec-Full}} (\texttt{CoPrune}+\texttt{DriftGuard}), tested in two preset configurations ($\Dmax{=}3.0$ across models and a higher-throughput $\Dmax{=}5.5$ preset that jointly relaxes pruning, gating, ledger, and adaptive-drafting thresholds). Table~\ref{tab:configs} lists the complete pruning, gating, ledger, and adaptive-drafting hyperparameters for every evaluated preset and baseline.
+\textbf{Benchmarks, Metrics \& Evaluation Materials.} We evaluate Full GSM8K ($1{,}319$ items, \texttt{openai/gsm8k})~\cite{cobbe2021gsm8k}, Full HumanEval ($164$ items, \texttt{openai/openai\_humaneval}, isolated Python subprocess \texttt{pass@1})~\cite{chen2021humaneval}, Full MATH-500 ($500$ items, \texttt{HuggingFaceH4/MATH-500})~\cite{hendrycks2021math}, a $100$-item Level 4--5 subset of MATH-500 evaluated with thinking enabled and a generation cap of up to $4{,}096$ tokens (\texttt{MATH-Hard-4K}; $2{,}083$ graded 125B evaluations in total), and a 14-prompt English+Chinese technical suite (\texttt{Bilingual-14}, embedded in \texttt{eval/run\_g4\_full\_125b.py}); on L4 SM89 we evaluate Bilingual-14, Full HumanEval-164, GSM8K-100, and MATH-100 ($364$ graded items). Unless noted, Basalt and Strata throughput reports engine decode throughput (\texttt{tok/s}); we also report end-to-end wall throughput in Sections~\ref{sec:main_125b} and~\ref{sec:l4_strata}. The full SM120 Basalt patch (\texttt{patches/\allowbreak basalt\_exsplit\_paper1\_sm120.patch}), Strata SM89 patches (\texttt{strata\_q4\_planb.patch}, \texttt{echoroute\_strata.cuh}, \texttt{patches/\allowbreak luckyspec\_v2\_strata\_sm89.patch}, and \texttt{patches/\allowbreak luckyspec\_v2\_strata.cuh}), standalone \texttt{llama.cpp} SM89 patch (\texttt{patches/\allowbreak luckyspec\_llama\_cpp\_sm89.patch}), standalone Python module (\texttt{cospec\_moe/}), benchmark harnesses and graders (\texttt{eval/}), unit tests (\texttt{tests/}), raw JSON summaries and per-item graded checkpoints (\texttt{results\_g4/}, \texttt{results/\allowbreak l4\_qwen4\_35b\_strata\_handoff/}, \texttt{results/\allowbreak l4\_luckyspec\_v2/}), and plotting script (\texttt{figures/\allowbreak generate\_paper\_figures.py}) are packaged in the companion reproducibility archive (\texttt{LuckySpec\_supplementary.zip}).
+\textbf{Evaluated Baselines.}
+(1)~Plain AR ($T{=}1$) and Unpruned Speculative Decoding ($s{=}8$);
+(2)~\textbf{\texttt{MoE-Spec (trunc., $B$)}}: the global top-$B$ expert-count truncation variant of MoE-Spec~\cite{moespec2026} (without shortlist substitution, $p{=}0/0$);
+(3)~\textbf{\texttt{Target log-ratio (unsh.)}}: an unshielded single-step target log-ratio proxy rule ($\ln(p_t(y_t)/p_t(d_t)) \le 2.0$, special/EOS tokens only, no sharpness/rank/consec/ledger cap) paired with \texttt{CoPrune};
+(4)~\textbf{\texttt{Target prob.-floor/ratio (unsh.)}}: an unshielded single-step target probability-floor/ratio proxy rule ($p_t(d_t) \ge 0.01$ and $p_t(d_t) \ge 0.04\,p_t(y_t)$, special/EOS tokens only, no sharpness/rank/consec/ledger cap) paired with \texttt{CoPrune}.
+Because these two unshielded proxy arms operate on single-step target probabilities and include \texttt{CoPrune}, they are distinct from the original draft-vs-target divergence implementations of JuDi~\cite{sun2026judi} and FSD~\cite{holsman2025fuzzy}.
+
+\begin{table*}[t]
+  \centering
+  \scriptsize
+  \caption{\textbf{Reproducible Hyperparameter Presets for All Evaluated Configurations.} Exact values verified from the runtime Basalt SM120 presets (\texttt{patches/basalt\_exsplit\_paper1\_sm120.patch}: 125B top-10 main values, with 35B top-8 values in parentheses where they differ) and identical Strata SM89 35B presets (\texttt{echoroute\_strata.cuh}, \texttt{strata\_q4\_planb.patch}). ``Prot.\ ($h/t$)'' gives protected boundary layers; ``Draft \texttt{cum}'' gives the 125B Basalt adaptive cumulative draft-probability floor (\texttt{cum\_base}/\texttt{cum\_lo}; 35B uses engine defaults). For the two unshielded proxy baselines, passive ledger telemetry records $L_t$ using $\gamma{=}0.82$ without imposing a cap.}
+  \label{tab:configs}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{llccccccccccc}
+    \toprule
+    \textbf{Configuration (Preset)} & \textbf{Pruner} & \textbf{$\kmin$ / $B$} & \textbf{$\wmin$} & \textbf{Prot.} & \textbf{Red-Zone} & \textbf{$\tau_{\mathrm{sharp}}$} & \textbf{$\alpha$} & \textbf{$p_{\min}$} & \textbf{$R_{\max}$} & \textbf{$m_{\mathrm{consec}}$} & \textbf{$\Dmax$ / $\gamma$} & \textbf{Draft \texttt{cum}} \\
+    \midrule
+    \texttt{LuckySpec-Prune} (\texttt{luckyspec\_prune}) & \texttt{CoPrune} & $\kmin{=}4$ (35B: $3$) & $0.16$ ($0.18$) & $2/2$ & -- & -- & -- & -- & -- & -- & -- & default \\
+    \texttt{LuckySpec-Full} (\texttt{luckyspec\_full}) & \texttt{CoPrune} & $\kmin{=}3$ (35B: $2$) & $0.19$ ($0.20$) & $1/1$ & On & $0.95$ & $0.14$ & $0.040$ & $6$ & $2$ & $3.00\,/\,0.82$ & $0.34\,/\,0.20$ \\
+    \texttt{LuckySpec-Full} (\texttt{luckyspec\_full\_d55}) & \texttt{CoPrune} & $\kmin{=}2$ & $0.22$ ($0.23$) & $1/1$ & On & $0.98$ & $0.06$ & $0.015$ & $12$ & $3$ & $5.50\,/\,0.85$ & $0.28\,/\,0.14$ \\
+    \midrule
+    \texttt{MoE-Spec (trunc., $B$)} & Top-$B$ trunc. & $B{\in}\{19,16\}^{*}$ & -- & $0/0$ & -- & -- & -- & -- & -- & -- & -- & default \\
+    \texttt{Target log-ratio (unsh.)} (\texttt{alg=1}) & \texttt{CoPrune} & $\kmin{=}3$ (35B: $2$) & $0.19$ ($0.20$) & $1/1$ & Spec./EOS & -- & \multicolumn{2}{c}{$\ln(p_y/p_d)\le 2.0$} & -- & -- & $\infty\,/\,(0.82)$ & default \\
+    \texttt{Target prob.-floor/ratio (unsh.)} (\texttt{alg=2}) & \texttt{CoPrune} & $\kmin{=}2$ & $0.22$ ($0.23$) & $1/1$ & Spec./EOS & -- & $0.04$ & $0.010$ & -- & -- & $\infty\,/\,(0.82)$ & default \\
+    \bottomrule
+  \end{tabular}}
+  \vspace{2pt}
+  {\footnotesize $^{*}$Table~\ref{tab:stacking} stacking runs additionally evaluate \texttt{MoE-Spec (trunc., $B{=}14$) + DG} (125B \texttt{LLR-MTP}) and $B{=}24$ (35B \texttt{LLR}+DFlash); Table~\ref{tab:l4_qwen4} L4 SM89 runs evaluate $B{=}10$ ($N{=}2$) and $B{=}14$ ($N{=}4$).}
+\end{table*}
+
+\subsection{Main Results on Single-GPU Qwen3.8-125B}
+\label{sec:main_125b}
+Table~\ref{tab:main_125b} and Figure~\ref{fig:pareto} report single-load hot-switched Blackwell SM120 results ($T{=}0.0$, profiler off) across all $2{,}083$ graded evaluations and \texttt{Bilingual-14}.
+
+On Qwen3.8-125B, \textbf{\texttt{LuckySpec-Prune}} improves decode throughput over unpruned speculative decoding by \textbf{19.3\%} on GSM8K ($488.9 \to 583.4\text{ tok/s}$), \textbf{20.1\%} on HumanEval ($549.4 \to 659.6\text{ tok/s}$), \textbf{18.7\%} on MATH-500 ($493.4 \to 585.7\text{ tok/s}$), and \textbf{19.3\%} on Bilingual-14 ($467.4 \to 557.9\text{ tok/s}$). End-to-end wall throughput rises correspondingly by $+16.6\%$ on GSM8K ($424.6 \to 495.2$), $+13.8\%$ on HumanEval ($400.3 \to 455.5$), $+17.9\%$ on MATH-500 ($465.8 \to 549.1$), and $+19.5\%$ on Bilingual-14 ($408.8 \to 488.5\text{ tok/s}$).
+The corresponding changes in correct counts relative to the unpruned reference ($1{,}137/1{,}319$, $152/164$, $368/500$, which matches plain AR's per-item pass/fail outcomes on all $1{,}983$ graded problems) are $+1$, $+2$, and $+1$: GSM8K $1{,}137 \to 1{,}138$ (paired item changes: $54$ wrong$\to$right vs.\ $53$ right$\to$wrong), HumanEval $152 \to 154$ ($3/1$), and MATH-500 $368 \to 369$ ($15/14$).
+
+Accuracy--throughput trade-offs vary across tasks and configurations:
+\begin{itemize}[leftmargin=1.3em, itemsep=2pt]
+  \item \textbf{Comparison with \texttt{MoE-Spec (trunc.)}:} At matched expert-count budgets ($B{=}19$ near \texttt{LuckySpec-Prune}'s $18.8$ experts; $B{=}16$ near \texttt{LuckySpec-Full}'s $15.7$), \texttt{MoE-Spec (trunc.)} achieves higher accuracy and decode speed on MATH-500 ($74.4\%$ at $600\text{ tok/s}$ for $B{=}19$ vs.\ $73.8\%$ at $586\text{ tok/s}$ for \texttt{LuckySpec-Prune}) and faster decode on HumanEval ($698$--$719$ vs.\ $660\text{ tok/s}$), while scoring lower on Full GSM8K-1319 ($84.84\%$ at $B{=}19$ and $81.80\%$ at $B{=}16$ vs.\ $86.28\%$ for \texttt{LuckySpec-Prune} and $86.20\%$ for unpruned speculation) and running slower on Bilingual-14 ($515.7$--$540.5$ vs.\ $557.9\text{ tok/s}$).
+  \item \textbf{Relaxed Verification (\texttt{LuckySpec-Full}) and 4,096-Token Stress Test:} At $\Dmax{=}3.0$, \texttt{LuckySpec-Full} reaches $587.4\text{ tok/s}$ on Bilingual-14 ($+25.7\%$), $94.51\%$ ($155/164$) at $692\text{ tok/s}$ on HumanEval, $84.00\%$ ($1{,}108/1{,}319$) at $634\text{ tok/s}$ on GSM8K, and $72.60\%$ ($363/500$) at $635\text{ tok/s}$ on MATH-500. The second \texttt{LuckySpec-Full} configuration ($\Dmax{=}5.5$, Table~\ref{tab:configs}) reaches $619.2\text{ tok/s}$ on Bilingual-14 ($+32.5\%$), with $92.68\%$ ($152/164$) at $712\text{ tok/s}$ on HumanEval, $84.15\%$ ($1{,}110/1{,}319$) at $654\text{ tok/s}$ on GSM8K, and $73.80\%$ ($369/500$) at $655\text{ tok/s}$ on MATH-500. On the 100-item MATH-500 Level 4--5 subset evaluated with a generation budget of up to $4{,}096$ tokens (\texttt{MATH-Hard-4K}), the unpruned reference solves $88/100$ ($420\text{ tok/s}$), \texttt{LuckySpec-Prune} solves $87/100$ ($485\text{ tok/s}$), and the two relaxed \texttt{LuckySpec-Full} configurations solve $87/100$ ($\Dmax{=}3.0$, $541\text{ tok/s}$, Hard-4K $\max L_t{=}2.99$) and $86/100$ ($\Dmax{=}5.5$, $547\text{ tok/s}$, Hard-4K $\max L_t{=}5.33$). By comparison, the unshielded target log-ratio proxy solves $86/100$ ($552\text{ tok/s}$, Hard-4K $\max L_t{=}3.87$; MATH-500 $71.80\%$), and the unshielded target probability-floor/ratio proxy solves $80/100$ ($567\text{ tok/s}$, Hard-4K $\max L_t{=}7.66$; HumanEval $90.85\%$, MATH-500 $72.00\%$).
+\end{itemize}
+
+\begin{table*}[t]
+  \centering
+  \small
+  \caption{\textbf{Single-GPU Qwen3.8-125B (512E Top-10, NVFP4) on Blackwell RTX PRO 6000 (SM120).} Deterministic decoding ($T{=}0.0$, profiler off, decode \texttt{tok/s}) across Full HumanEval-164, Full GSM8K-1319, Full MATH-500, and the 100-item Level 4--5 MATH-500 subset with a 4,096-token generation cap (\texttt{Hard-4K}). For \texttt{MoE-Spec (trunc.)}, $B$ is the per-layer distinct-expert count budget (truncation variant without shortlist substitution). Unshielded target-distribution proxy baselines both include \texttt{CoPrune} ($\dagger$: $\kmin{=}3, \wmin{=}0.19, p{=}1$; $\ddagger$: $\kmin{=}2, \wmin{=}0.22, p{=}1$). Peak ledger $\max L_t$ is reported as (full-suite max / Hard-4K max).}
+  \label{tab:main_125b}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{lrrrrrrrrrr}
+    \toprule
+    \textbf{Method} & \textbf{All-14} & \textbf{EN-11} & \textbf{ZH-3} & \textbf{vs AR} & \textbf{Verify} & \textbf{HE-164} & \textbf{GSM8K-1319} & \textbf{MATH-500} & \textbf{Hard-4K} & \textbf{$\max L_t$} \\
+     & (tok/s) & (tok/s) & (tok/s) & ($\times$) & (ms/w) & (\% @ t/s) & (\% @ t/s) & (\% @ t/s) & (n/100 @ t/s) & (all / 4K) \\
+    \midrule
+    Plain AR ($T{=}1$) & 196.3 & 196.3 & 196.3 & $1.00\times$ & 5.09 & 92.68 @ 196 & 86.20 @ 196 & 73.60 @ 196 & -- & -- \\
+    Unpruned Spec ($s{=}8$) & 467.4 & 483.6 & 416.4 & $2.38\times$ & 8.61 & 92.68 @ 549 & 86.20 @ 489 & 73.60 @ 493 & 88 @ 420 & -- \\
+    \midrule
+    MoE-Spec (trunc., $B{=}19$) & 515.7 & 536.3 & 452.5 & $2.63\times$ & 6.96 & 93.29 @ 698 & 84.84 @ 600 & 74.40 @ 600 & -- & -- \\
+    MoE-Spec (trunc., $B{=}16$) & 540.5 & 571.8 & 450.8 & $2.75\times$ & 6.82 & 93.90 @ 719 & \textcolor{red!75!black}{81.80} @ 614 & 74.20 @ 613 & -- & -- \\
+    Target log-ratio (unsh.)$^\dagger$ & 626.0 & 654.2 & 543.2 & $3.19\times$ & 6.84 & 92.07 @ 704 & 84.53 @ 652 & \textcolor{red!75!black}{71.80} @ 661 & 86 @ 552 & 4.27 / 3.87 \\
+    Target prob.-floor/ratio (unsh.)$^\ddagger$ & 643.6 & 671.1 & 559.7 & $3.28\times$ & 6.47 & \textcolor{red!75!black}{90.85} @ 730 & 84.23 @ 684 & \textcolor{red!75!black}{72.00} @ 696 & \textcolor{red!75!black}{\textbf{80}} @ 567 & 6.82 / 7.66 \\
+    \midrule
+    \textbf{Ours: \texttt{LuckySpec-Prune}} & \textbf{557.9} & \textbf{580.3} & \textbf{489.0} & $\mathbf{2.84\times}$ & \textbf{7.11} & \textbf{93.90} @ 660 & \textbf{86.28} @ 583 & \textbf{73.80} @ 586 & 87 @ 485 & -- \\
+    \textbf{Ours: \texttt{LuckySpec-Full} ($\Dmax{=}3.0$)} & \textbf{587.4} & \textbf{612.2} & \textbf{515.0} & $\mathbf{2.99\times}$ & \textbf{6.91} & \textbf{94.51} @ 692 & 84.00 @ 634 & 72.60 @ 635 & 87 @ 541 & 3.00 / 2.99 \\
+    \textbf{Ours: \texttt{LuckySpec-Full} ($\Dmax{=}5.5$)} & \textbf{619.2} & \textbf{643.1} & \textbf{547.7} & $\mathbf{3.15\times}$ & \textbf{6.87} & \textbf{92.68} @ 712 & 84.15 @ 654 & \textbf{73.80} @ 655 & 86 @ 547 & 5.47 / 5.33 \\
+    \bottomrule
+  \end{tabular}}
+\end{table*}
+
+\subsection{Component Ablations and Interaction Analysis}
+Figure~\ref{fig:synergy} and Table~\ref{tab:ablation} report controlled 48-layer profiling ablations ($T_{\max}{=}8$, \texttt{BASALT\_R2\_PROFILE=1}; note that profiler instrumentation slightly lowers raw decode throughput relative to profiler-off runs in Table~\ref{tab:main_125b}) across Bilingual-14, GSM8K-200, and Full HumanEval-164:
+\begin{itemize}[leftmargin=1.3em, itemsep=2pt]
+  \item \textbf{Routing-Weight Renormalization (Theorem~\ref{thm:coprune}c):} Removing weight rescaling leaves distinct experts nearly unchanged ($18.2$ vs.\ $18.8$) but introduces norm shrinkage, lowering GSM8K-200 by $-6.5\text{ pp}$ ($88.5\% \to 82.0\%$) and HumanEval-164 from $93.9\% \to 93.3\%$.
+  \item \textbf{Boundary-Layer Protection:} Pruning the first and last 2 layers trims $2.1$ additional experts ($18.8 \to 16.7$) at a $-3.0\text{ pp}$ GSM8K-200 cost ($88.5\% \to 85.5\%$) and $-1.2\text{ pp}$ HumanEval-164 cost ($93.9\% \to 92.7\%$).
+  \item \textbf{Core-Anchored Free Reuse (Theorem~\ref{thm:coprune}a):} Disabling core-expert reuse keeps the exact same loaded-expert count ($18.8$) while reducing retained token-expert entries ($41.2 \to 40.6$), with small point-estimate drops on GSM8K-200 ($88.5\% \to 88.0\%$) and Bilingual-14 ($536.1 \to 534.2\text{ tok/s}$).
+  \item \textbf{Core-Floor Necessity and Truncation Coupling:} At matched expert count ($B{=}19$, $18.3$ experts), \texttt{MoE-Spec (trunc.)} drops GSM8K-200 to $81.5\%$ ($-7.0\text{ pp}$ vs.\ \texttt{LuckySpec-Prune}). Tightening truncation to $B{\in}\{12,10\}$ further drops GSM8K-200 to $73.5\% / 70.0\%$ and HumanEval to $90.9\% / 86.0\%$; lowering \texttt{CoPrune}'s own core floor to $\kmin{=}1$ likewise degrades Full GSM8K-1319 to $71.8\%$ (MATH-500 $67.8\%$), confirming the need for $\kmin \ge 2$. Pairing \texttt{MoE-Spec (trunc.)} ($B{\in}\{16,14\}$) directly with \texttt{DriftGuard} drops GSM8K-200 by $-5.0\text{ pp}$ ($83.0\% \to 78.0\%$ at $B{=}16$; $85.0\% \to 80.0\%$ at $B{=}14$).
+  \item \textbf{Component Interaction (Figure~\ref{fig:synergy}b):} Enabling \texttt{DriftGuard} alone expands $\bar{T}$ ($5.47 \to 6.05$), increasing distinct experts ($34.8 \to 37.6$) and verify latency ($8.72 \to 9.25\text{ ms}$), yielding single-run gains of $+30.1\text{ tok/s}$ on All-14 ($460.6 \to 490.8$) and $+23.4\text{ tok/s}$ on Chinese-3 ($408.6 \to 432.0$). \texttt{CoPrune} ($\kmin{=}3$) alone adds $+100.2\text{ tok/s}$ on All-14 ($560.8$) and $+66.4\text{ tok/s}$ on Chinese-3 ($475.0$). Combining both (\texttt{LuckySpec-Full}, $\Dmax{=}3.0$) yields $+132.8\text{ tok/s}$ on All-14 ($593.5$, positive interaction $+2.5\text{ tok/s}$) and $+137.3\text{ tok/s}$ on Chinese-3 ($545.9$, positive interaction $+47.5\text{ tok/s}$), as \texttt{CoPrune} holds the expanded window to $15.7$ experts ($7.11\text{ ms}$); both interaction terms are single-run point estimates.
+  \item \textbf{Red-Zone Interception Counts (Figure~\ref{fig:dg_anatomy}b):} Across the 1,983 items of HumanEval+GSM8K+MATH-500, Gate 1 intercepts $46{,}946$ ($\Dmax{=}3.0$) and $50{,}035$ ($\Dmax{=}5.5$) candidate substitutions involving protected vocabulary tokens, while the unshielded target-distribution proxy baselines block only $0.9\mathrm{K}$--$1.0\mathrm{K}$ special/tool tokens.
+\end{itemize}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../figures/out/fig3_synergy_ablation.pdf}
+  \caption{\textbf{Component Ablations and Throughput Interaction on Qwen3.8-125B ($T_{\max}{=}8$, Profiler Enabled).} \emph{(a)} At $\sim 18.5$ distinct experts/layer, disabling weight renormalization drops GSM8K-200 by $-6.5\text{ pp}$, removing boundary protection drops $-3.0\text{ pp}$, and \texttt{MoE-Spec (trunc., $B{=}19$)} drops $-7.0\text{ pp}$. \emph{(b)} \texttt{DriftGuard} alone increases verify latency ($8.72 \to 9.25\text{ ms/win}$); combining with \texttt{CoPrune} yields point-estimate throughput interactions of $+47.5\text{ tok/s}$ on Chinese-3 and $+2.5\text{ tok/s}$ on All-14.}
+  \label{fig:synergy}
+\end{figure*}
+
+\begin{table}[t]
+  \centering
+  \scriptsize
+  \caption{\textbf{Controlled Component Ablations on Qwen3.8-125B ($T_{\max}{=}8$, Profiler Enabled).} Reports measured 48-layer distinct experts $|U_{\mathrm{kept}}|$ (memory-traffic proxy, where \% raw is relative to each run's pre-pruning expert count), profiled decode throughput, GSM8K-200, and Full HumanEval-164.}
+  \label{tab:ablation}
+  \resizebox{\columnwidth}{!}{%
+  \begin{tabular}{lrrrrrr}
+    \toprule
+    \textbf{Configuration} & \textbf{All-14} & \textbf{ZH-3} & \textbf{Ver.} & \textbf{$|U_{\mathrm{kept}}|$} & \textbf{GSM200} & \textbf{HE-164} \\
+     & (t/s) & (t/s) & (ms) & (\% raw) & (\%) & (\%) \\
+    \midrule
+    Unpruned Spec & 460.6 & 408.6 & 8.72 & 34.8 (100) & 87.0 & 92.7 \\
+    \textbf{\texttt{LuckySpec-Prune} (full \texttt{CoPrune})} & \textbf{536.1} & \textbf{443.6} & \textbf{7.15} & \textbf{18.8 (52.9)} & \textbf{88.5} & \textbf{93.9} \\
+    \quad w/o Free Reuse & 534.2 & 448.5 & 7.17 & 18.8 (53.0) & 88.0 & 93.9 \\
+    \quad w/o Boundary Protect & 542.6 & 446.5 & 6.93 & 16.7 (47.5) & 85.5 & 92.7 \\
+    \quad w/o Weight Renorm & 537.3 & 445.3 & 7.04 & 18.2 (53.0) & \textcolor{red!75!black}{\textbf{82.0}} & 93.3 \\
+    MoE-Spec (trunc., $B{=}19$) & 510.9 & 425.6 & 7.28 & 18.3 (54.1) & \textcolor{red!75!black}{\textbf{81.5}} & 93.3 \\
+    \midrule
+    \texttt{DriftGuard} Only (No Prune) & 490.8 & 432.0 & \textcolor{red!75!black}{9.25} & 37.6 (100) & 82.5 & 93.3 \\
+    \texttt{CoPrune} ($\kmin{=}3$) Only & 560.8 & 475.0 & 6.70 & 14.2 (41.1) & 85.5 & 94.5 \\
+    \textbf{\texttt{LuckySpec-Full} ($\Dmax{=}3.0$)} & \textbf{593.5} & \textbf{545.9} & \textbf{7.11} & \textbf{15.7 (41.6)} & 82.0 & \textbf{94.5} \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../figures/out/fig4_driftguard_anatomy.pdf}
+  \caption{\textbf{Long-Horizon Stress Test and \texttt{DriftGuard} Interception Anatomy.} \emph{(a)} On the 100-item Level 4--5 MATH-500 subset evaluated with a 4,096-token generation cap (\texttt{MATH-Hard-4K}), \texttt{LuckySpec-Full} solves $87/100$ at $\Dmax{=}3.0$ ($541\text{ tok/s}$, Hard-4K $\max L_t{=}2.99$) and $86/100$ at $\Dmax{=}5.5$ ($547\text{ tok/s}$, Hard-4K $\max L_t{=}5.33$), vs.\ $80/100$ ($\max L_t{=}7.66$) for the unshielded target probability-floor/ratio proxy baseline. \emph{(b)} Across the 1,983 items of HumanEval+GSM8K+MATH-500, Gate 1 intercepts $46.9\mathrm{K}$--$50.0\mathrm{K}$ protected-vocabulary substitutions vs.\ $<1.0\mathrm{K}$ for the unshielded proxy baselines.}
+  \label{fig:dg_anatomy}
+\end{figure*}
+
+\subsection{Window Scaling, Cross-Model/Engine Studies, and Drafter Composability}
+\paragraph{Window-Width Scaling ($T_{\max}{\in}\{4,8,12,16\}$).}
+In Figure~\ref{fig:wall}(a,c) (profiler enabled, Bilingual-14), expanding $T_{\max}$ from $4 \to 8 \to 12 \to 16$ raises unpruned distinct experts from $26.5 \to 34.8 \to 37.2 \to 37.5$ and verify latency from $7.21 \to 8.72 \to 9.73 \to 9.79\text{ ms}$, causing unpruned throughput to peak at $T_{\max}{=}8$ ($460.9\text{ tok/s}$) and drop to $437.4, 438.2\text{ tok/s}$ at $T_{\max}{=}12, 16$.
+\texttt{LuckySpec-Prune} keeps $13.7, 18.8, 19.9, 20.1$ experts ($51.1\%$--$53.6\%$ of each run's pre-pruning expert count) at $490.1, 536.1, 501.1, 501.9\text{ tok/s}$, while \texttt{LuckySpec-Full} ($\Dmax{=}3.0$) keeps $10.7$--$17.3$ experts ($39.2\%$--$42.4\%$ of pre-pruning) at $521.7, 592.2, 548.6, 541.1\text{ tok/s}$.
+
+\paragraph{Cross-Model \& Cross-Engine Studies.}
+Figure~\ref{fig:cross_model} and Table~\ref{tab:multimodel} report end-to-end 35B Basalt runs, isolated PyTorch BF16 FFN microbenchmarks, and an unmodified vLLM 0.34.0 control:
+\begin{itemize}[leftmargin=1.3em, itemsep=2pt]
+  \item \textbf{End-to-End Qwen3.8-35B-A3B in Basalt ($256\mathrm{E}$ top-$8{+}1$, 40 layers, 864 graded items):} Plain AR and unpruned speculation match exact scores across all three graded suites (HE $90.24\%$, GSM8K-500 $97.20\%$, MATH-200 $79.50\%$). \texttt{LuckySpec-Prune} accelerates HumanEval-164 by $+20.0\%$ ($486.9 \to 584.0\text{ tok/s}$) with $+1.83\text{ pp}$ higher pass@1 ($92.07\%$), while trading $-1.0\text{ pp}$ on GSM8K-500 ($97.2\% \to 96.2\%$ at $501.4\text{ tok/s}$, $+14.9\%$) and $-0.5\text{ pp}$ on MATH-200 ($79.5\% \to 79.0\%$ at $521.5\text{ tok/s}$, $+15.8\%$). \texttt{LuckySpec-Full} ($\Dmax{=}3.0$) increases speed to $507.1\text{ tok/s}$ Bilingual-14, $620.1$ HE ($88.41\%$), $541.6$ GSM8K ($93.60\%$), and $564.8$ MATH ($77.00\%$; suite $\max L_t{=}2.98$). By comparison, the unshielded target probability-floor/ratio proxy drops to $80.49\%$ HE, $87.80\%$ GSM8K, and $67.50\%$ MATH ($\max L_t{=}6.96$).
+  \item \textbf{Isolated PyTorch BF16 Router Telemetry \& FFN Microbenchmarks ($256\mathrm{E}$ \& $128\mathrm{E}$):} Real decode windows in PyTorch BF16 across $T{\in}\{1,4,8,12,16\}$ confirm steep expert-union growth on \textbf{Qwen3.5-35B-A3B} ($256\mathrm{E}$: $|U(T)|$ grows $8.0 \to 20.2 \to 31.6 \to 40.6 \to 48.7$; Layer 0 reaches $84.7$) and \textbf{Qwen3-30B-A3B} ($128\mathrm{E}$: $8.0 \to 19.0 \to 27.8 \to 34.5 \to 39.6$; Layer 0 reaches $62.5$). At $T{=}8$, \texttt{CoPrune} reduces distinct experts by $-35.5\%$ ($256\mathrm{E}$, $87.5\%$ mass) and $-32.3\%$ ($128\mathrm{E}$, $89.9\%$ mass) with $0\%$ starved tokens (vs.\ up to $2.99\%$ and $1.91\%$ starved tokens for \texttt{MoE-Spec (trunc.)} at $T{=}4$), speeding up isolated CUDA-event MoE FFN dispatch by $2.63\times$ ($0.154 \to 0.059\text{ ms}$) on $256\mathrm{E}$ and $1.39\times$ ($0.197 \to 0.142\text{ ms}$) on $128\mathrm{E}$ at $T{=}8$.
+  \item \textbf{Unmodified vLLM 0.34.0 Control ($128\mathrm{E}$ BF16):} On \textbf{Qwen3-30B-A3B} served by unmodified vLLM 0.34.0, unpruned N-gram speculative decoding ($T{=}6$, prompt lookup 4) improves wall throughput only on repetitive code (HumanEval-164: $141.4 \to 159.0\text{ tok/s}$, $+12.4\%$, matching $92.68\%$ pass@1), while slowing down by $-19.4\%$ to $-25.2\%$ on Bilingual-14 ($141.0 \to 108.6$), GSM8K-200 ($142.8 \to 106.8$), and MATH-100 ($144.0 \to 116.0\text{ tok/s}$), illustrating the unpruned verification cost on the tested workload.
+\end{itemize}
+
+\paragraph{Composability with Stronger Learned Drafters and Tree Verification.}
+Table~\ref{tab:stacking} tests \textbf{LuckySpec} in Basalt alongside an upgraded distilled Q4\_0 MTP drafter (\texttt{LLR-MTP}) on 125B and DFlash ($s{=}16$) + lossless tree verification (\texttt{LLR}) on 35B (scoping tree-branch observations strictly to these evaluated combinations):
+\begin{itemize}[leftmargin=1.3em, itemsep=2pt]
+  \item \textbf{125B with \texttt{LLR-MTP} ($s{=}8$):} Even with draft latency cut to $0.78$--$0.97\text{ ms/win}$, unpruned verification still takes $8.60$--$10.37\text{ ms/win}$ ($33.0$ experts/layer on Bilingual-14), yielding $467.3 / 510.9 / 568.7\text{ tok/s}$ on B14 / GSM8K-200 / HE-164. Adding \texttt{LuckySpec-Prune} reduces experts by $47.3\%$ ($33.5 \to 17.6$) and lifts decode speed by $+18.8\%$--$+21.2\%$ ($555.1 / 607.7 / 689.5\text{ tok/s}$) with $88.5\%$ GSM8K-200 and $93.29\%$ HE-164 (vs.\ $87.0\%$ and $92.68\%$ unpruned). Adding \texttt{LuckySpec-Full} reaches $607.8 / 660.0 / 705.2\text{ tok/s}$ at $\Dmax{=}3.0$ ($86.0\%$ GSM8K, $94.51\%$ HE) and $635.5 / 681.5 / 715.5\text{ tok/s}$ at $\Dmax{=}5.5$ ($84.5\%$ GSM8K, $92.68\%$ HE), whereas \texttt{MoE-Spec (trunc., $B{=}14$) + DG} drops GSM8K-200 to $78.0\%$ ($670.4\text{ tok/s}$).
+  \item \textbf{35B with DFlash ($s{=}16$) and \texttt{LLR} Tree:} Adding \texttt{LuckySpec-Full} ($\Dmax{=}5.5$) to DFlash increases decode throughput from $639.4 / 763.0 / 991.5$ to $657.0 / 845.0 / 1{,}073.5\text{ tok/s}$ on B14 / GSM8K-200 / HE-164, at an accuracy trade-off of $-4.5\text{ pp}$ on GSM8K-200 ($84.5\% \to 80.0\%$) and $-2.44\text{ pp}$ on HumanEval-164 ($90.85\% \to 88.41\%$). In the evaluated three-way \texttt{LLR+DFlash+LuckySpec-Full} combination, throughput reaches $621.5 / 804.4 / 1{,}023.6\text{ tok/s}$ with $85.0\%$ GSM8K-200 and $87.20\%$ HE-164 (vs.\ $79.5\%$ GSM8K-200 / $89.63\%$ HE-164 at $760.6 / 980.1\text{ tok/s}$ for \texttt{LLR+DFlash+MoE-Spec (trunc., $B{=}24$)}).
+\end{itemize}
+
+\begin{table}[t]
+  \centering
+  \scriptsize
+  \caption{\textbf{Composability with Distilled Q4 MTP (\texttt{LLR-MTP}, 125B) and DFlash + \texttt{LLR} Tree (35B) in Basalt SM120.} Evaluated on Bilingual-14, GSM8K-200, and Full HumanEval-164 ($T{=}0.0$, decode \texttt{tok/s}).}
+  \label{tab:stacking}
+  \resizebox{\columnwidth}{!}{%
+  \begin{tabular}{llrrr}
+    \toprule
+    \textbf{Model / Drafter} & \textbf{Verification Method} & \textbf{All-14 (ZH)} & \textbf{GSM8K-200} & \textbf{HE-164} \\
+     & & (tok/s) & (\% @ t/s) & (\% @ t/s) \\
+    \midrule
+    Qwen3.8-125B & Unpruned (\texttt{LLR-MTP}) & 467.3 (408.7) & 87.0 @ 510.9 & 92.7 @ 568.7 \\
+    (\texttt{LLR-MTP} & MoE-Spec (trunc., $B{=}14$) + DG & 599.7 (509.2) & \textcolor{red!75!black}{\textbf{78.0}} @ 670.4 & 92.7 @ 737.3 \\
+    Q4 MTP, $s{=}8$) & \textbf{+ \texttt{LuckySpec-Prune}} & \textbf{555.1} (472.9) & \textbf{88.5} @ 607.7 & \textbf{93.3} @ 689.5 \\
+     & \textbf{+ \texttt{LuckySpec-Full} ($\Dmax{=}3.0$)} & \textbf{607.8} (519.3) & \textbf{86.0} @ 660.0 & \textbf{94.5} @ 705.2 \\
+     & \textbf{+ \texttt{LuckySpec-Full} ($\Dmax{=}5.5$)} & \textbf{635.5} (\textbf{566.6}) & 84.5 @ \textbf{681.5} & \textbf{92.7} @ 715.5 \\
+    \midrule
+    Qwen3.6-35B-A3B & Native MTP-8 Unpruned & 560.6 (371.6) & 84.5 @ 677.0 & 90.9 @ 788.1 \\
+    (DFlash $s{=}16$ & DFlash Unpruned & 639.4 (442.3) & 84.5 @ 763.0 & 90.9 @ 991.5 \\
+    \& \texttt{LLR} Tree) & \textbf{DFlash + \texttt{LuckySpec-Full}} & \textbf{657.0} (\textbf{514.8}) & 80.0 @ \textbf{845.0} & 88.4 @ \textbf{1073.5} \\
+     & \texttt{LLR} + DFlash Unpruned & 612.3 (407.1) & 84.5 @ 743.0 & 90.9 @ 992.8 \\
+     & \texttt{LLR} + DFlash + MoE-Spec (trunc., $B{=}24$) & 599.3 (421.7) & \textcolor{red!75!black}{\textbf{79.5}} @ 760.6 & 89.6 @ 980.1 \\
+     & \textbf{\texttt{LLR} + DFlash + \texttt{LuckySpec-Full}} & \textbf{621.5} (435.9) & \textbf{85.0} @ \textbf{804.4} & 87.2 @ \textbf{1023.6} \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../figures/out/fig5_cross_model_engine.pdf}
+  \caption{\textbf{Cross-Model (256E \& 128E) and Multi-Engine Studies on Blackwell SM120.} \emph{(a)} End-to-end Basalt runs on Qwen3.8-35B-A3B ($256\mathrm{E}$): \texttt{LuckySpec-Prune} improves HE-164 ($92.1\%$ vs.\ $90.2\%$) at $+20\%$ higher speed while trading $-1.0\text{ pp}$ GSM8K-500 and $-0.5\text{ pp}$ MATH-200; unshielded target proxy baselines show steeper accuracy losses. \emph{(b)} Isolated PyTorch BF16 router telemetry and CUDA-event FFN dispatch microbenchmarks ($256\mathrm{E}$ and $128\mathrm{E}$). \emph{(c)} Unmodified vLLM 0.34.0 control running unpruned N-gram speculation ($T{=}6$) on Qwen3-30B-A3B.}
+  \label{fig:cross_model}
+\end{figure*}
+
+\begin{table}[t]
+  \centering
+  \scriptsize
+  \caption{\textbf{Summary Across Models and Engine Roles on Blackwell SM120.} End-to-end: Basalt 125B ($1{,}983$ items) and Basalt 35B (HE-164/GSM8K-500/MATH-200, decode \texttt{tok/s}); unmodified vLLM 0.34.0 control: 30B (HE-164/GSM8K-200/MATH-100, wall \texttt{tok/s}); PyTorch BF16: isolated FFN microbenchmark. See Table~\ref{tab:l4_qwen4} for Ada Lovelace L4 SM89 (\texttt{Strata}) end-to-end results.}
+  \label{tab:multimodel}
+  \resizebox{\columnwidth}{!}{%
+  \begin{tabular}{llrrrr}
+    \toprule
+    \textbf{Model (Topo)} & \textbf{Engine / Method} & \textbf{All-14} & \textbf{GSM8K} & \textbf{HE-164} & \textbf{MATH} \\
+     & & (tok/s) & (\% @ t/s) & (\% @ t/s) & (\% @ t/s) \\
+    \midrule
+    Qwen3.8-125B & Basalt AR / Unpruned & 196 / 467 & 86.2 / 86.2 & 92.7 / 92.7 & 73.6 / 73.6 \\
+    (512E, top-$10{+}1$) & \textbf{\texttt{LuckySpec-Prune} / \texttt{Full} (5.5)} & \textbf{558 / 619} & \textbf{86.3} / 84.2 & \textbf{93.9 / 92.7} & \textbf{73.8 / 73.8} \\
+    \midrule
+    Qwen3.8-35B-A3B & Basalt AR ($T{=}1$) & 268.2 & 97.2 @ 272 & 90.2 @ 272 & 79.5 @ 272 \\
+    (256E, top-$8{+}1$) & Basalt Unpruned ($s{=}8$) & 416.3 & 97.2 @ 436 & 90.2 @ 487 & 79.5 @ 450 \\
+     & MoE-Spec (trunc., $B{=}16$) & 452.9 & 96.0 @ 488 & 87.2 @ 607 & 78.5 @ 516 \\
+     & Target prob.-floor (unsh.) & 548.8 & \textcolor{red!75!black}{87.8} @ 593 & \textcolor{red!75!black}{80.5} @ 654 & \textcolor{red!75!black}{67.5} @ 626 \\
+     & \textbf{\texttt{LuckySpec-Prune}} & \textbf{457.5} & 96.2 @ 501 & \textbf{92.1} @ 584 & 79.0 @ 522 \\
+     & \textbf{\texttt{LuckySpec-Full} ($\Dmax{=}3.0$)} & \textbf{507.1} & 93.6 @ 542 & 88.4 @ 620 & 77.0 @ 565 \\
+    \midrule
+    Qwen3-30B-A3B & vLLM 0.34 AR ($T{=}1$) & 141.0 & 96.5 @ 143 & 92.7 @ 141 & 75.0 @ 144 \\
+    (128E, top-$8$) & vLLM N-gram ($T{=}6$) & \textcolor{red!75!black}{108.6} & 95.5 @ \textcolor{red!75!black}{107} & 92.7 @ 159 & 76.0 @ \textcolor{red!75!black}{116} \\
+    \midrule
+    PyTorch BF16 & 256E / 128E $|U(8)|$ & \multicolumn{4}{r}{Raw $31.6 / 27.8 \xrightarrow{\texttt{CoPrune}} 20.4 / 18.8$ ($87.5\%/89.9\%$ mass)} \\
+    (FFN Microbench) & \textbf{\texttt{CoPrune} FFN Speedup} & \multicolumn{4}{r}{\textbf{$2.63\times$ ($256\mathrm{E}$) / $1.39\times$ ($128\mathrm{E}$) @ $T{=}8$} ($0\%$ starved)} \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\paragraph{Second Engine \& Low-Bandwidth GPU: Qwen4-35B-A3B in Strata on NVIDIA L4 (SM89).}
+\label{sec:l4_strata}
+To test whether \textbf{LuckySpec} generalizes beyond Basalt and Blackwell SM120 to a distinct CUDA-Graph engine (\texttt{Strata}~\cite{strata2026}) and a bandwidth-constrained datacenter GPU (NVIDIA L4, 24\,GiB GDDR6, 300\,GB/s, SM89), Table~\ref{tab:l4_qwen4} and Figure~\ref{fig:l4_strata} evaluate \textbf{Qwen4-35B-A3B} (\texttt{UD-Q4\_K\_M}, 40 layers, $E{=}256$, top-$8{+}1$ shared, 11.52\,GiB RAM-resident Engram PLE) using the exact 35B presets from Table~\ref{tab:configs}.
+\emph{Shared Campaign Provenance:} The Wave~1 L4/Strata baseline, distilled \texttt{LLR-MTP-32K}, and causal \texttt{EchoRoute} rows in Table~\ref{tab:l4_qwen4} (\texttt{STRATA\_QWEN4\_L4\_PLANB\_RESULTS.json}, \texttt{strata\_q4\_planb.patch}, and shared OOD/checkpoint logs) originate from the same experimental campaign shared with our companion preprint~\cite{li2026echoroute} (which focuses on draft-side \texttt{LLR-MTP} and strictly causal pre-routing \texttt{EchoRoute}, whereas this paper focuses on verification-side non-causal pruning and \texttt{DriftGuard}).
+\begin{itemize}[leftmargin=1.3em, itemsep=2pt]
+  \item \textbf{Amdahl's-Law Effect Across Draft Regimes (Native MTP vs.\ \texttt{LLR-MTP-32K}):} With the heavy 2.01\,GB official \texttt{Q8\_0} 248K-vocab MTP drafter, unpruned speculation peaks at $N{=}2$ ($93.9\text{ tok/s}$ vs.\ $59.6$ AR, $1.58\times$) and degrades monotonically as $N$ grows ($72.7$ at $N{=}4$, $58.2$ at $N{=}6$, $52.4$ at $N{=}7$---falling below Plain AR). Because sequential drafting and fixed non-MoE/Engram work dominate $N{=}2$ round time on L4, standalone \texttt{LuckySpec-Prune} adds $+2.5\%$ ($96.2\text{ tok/s}$) and \texttt{LuckySpec-Full} ($\Dmax{=}3.0$) adds $+8.4\%$ ($101.8\text{ tok/s}$, $\max L_t{=}2.68$; vs.\ $+2.2\%$ for \texttt{MoE-Spec (trunc., $B{=}10$)}). Replacing the 2.01\,GB drafter with the lightweight distilled 32K-vocab Q4 \texttt{LLR-MTP-32K} drafter~\cite{li2026echoroute} unlocks wider $N{=}4$ windows ($116.8\text{ tok/s}$ Bilingual-14, $23.42$ experts/layer), exposing routed-expert verification as a primary bottleneck.
+  \item \textbf{Graded Quality--Speed Matrix on \texttt{LLR-MTP-32K} ($N{=}4$, 364 Items):} \texttt{LuckySpec-Prune} ($\kmin{=}3, \wmin{=}0.18$) cuts distinct experts by $-43.2\%$ ($23.61 \to 13.41$, $0.0\%$ starved) and increases decode throughput on all three graded benchmarks over unpruned \texttt{LLR-MTP-32K}: $+7.1\%$ on HumanEval-164 ($137.1 \to 146.9\text{ tok/s}$, wall $117.7 \to 125.3$) at $89.02\%$ ($146/164$ vs.\ $148/164$), $+5.9\%$ on MATH-100 ($134.22 \to 142.12\text{ tok/s}$, wall $125.8 \to 132.5$) with the same $68/100$ aggregate score ($8$ wrong$\to$right and $8$ right$\to$wrong per-item flips; total decode time increased from $350.20\text{ s}$ to $354.96\text{ s}$ due to longer outputs, $47{,}003 \to 50{,}448$ tokens), and $+12.3\%$ on GSM8K-100 ($116.7 \to 131.0\text{ tok/s}$) at $96/100$ vs.\ $97/100$. On Bilingual-14, a minor acceptance dip ($3.15 \to 2.99\text{ tok/win}$) leaves \texttt{LuckySpec-Prune} at $114.8\text{ tok/s}$ ($120.3\text{ tok/s}$ when composed with causal \texttt{EchoRoute}). Relative to iso-expert \texttt{MoE-Spec (trunc., $B{=}14$)} ($13.98$ experts, $0.001\%$ starved), \texttt{LuckySpec-Prune} achieves higher accuracy on HumanEval ($89.0\%$ vs.\ $85.4\%$, $+3.65\text{ pp}$) and GSM8K ($96.0\%$ vs.\ $92.0\%$, $+4.0\text{ pp}$), while trailing by one item on MATH-100 ($68/100$ vs.\ $69/100$), and decodes faster on HumanEval and MATH-100.
+  \item \textbf{Relaxed Presets and Orthogonal \texttt{EchoRoute} Composition:} \texttt{LuckySpec-Full} cuts experts to $10.82$ ($\Dmax{=}3.0$) and $9.69$ ($\Dmax{=}5.5$) with $0.0\%$ starvation while strictly enforcing $\max L_t \le \Dmax$ across every benchmark ($\le 2.90$ and $\le 5.49$, blocking $4.3\mathrm{K}$--$7.3\mathrm{K}$ Red-Zone tokens per suite), reaching $128.9$--$138.8\text{ tok/s}$ on Bilingual-14 ($+10.3\%$--$+18.8\%$ vs.\ \texttt{LLR-MTP-32K}, $2.16$--$2.33\times$ AR; wall $115.3$--$125.2\text{ tok/s}$) and $151.7$--$153.7$ HE / $145.7$--$151.2$ MATH / $138.4$--$141.8$ GSM8K. However, the aggressive $\kmin{=}2$ presets incur steeper accuracy trade-offs on 4-bit Qwen4-35B: $\Dmax{=}3.0$ raises MATH-100 to $71/100$ but lowers HumanEval to $86.0\%$ and GSM8K to $83\%$, and $\Dmax{=}5.5$ drops further to $81.1\% / 60\% / 80\%$. Composing \texttt{EchoRoute (balanced)}~\cite{li2026echoroute} with \texttt{LuckySpec-Full} ($\Dmax{=}3.0$) reaches $129.8\text{ tok/s}$ on Bilingual-14 ($2.18\times$ AR, $+9.7\%$ retained token-expert pairs $25.67 \to 28.17$) and recovers $+3\text{ pp}$ on GSM8K ($83\% \to 86\%$) at matched HumanEval ($86.0\%$) while lowering MATH-100 ($71\% \to 63\%$).
+\end{itemize}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../figures/out/fig6_l4_qwen4_strata.pdf}
+  \caption{\textbf{Second Engine and Low-Bandwidth GPU: Qwen4-35B-A3B (\texttt{UD-Q4\_K\_M}, 256E) in Strata on NVIDIA L4 (24\,GiB GDDR6, SM89).} \emph{(a)} Bilingual-14 decode throughput: official 2.01\,GB native MTP drops below Plain AR ($59.6\text{ tok/s}$) at $N{\ge}6$ ($52.4\text{ tok/s}$ at $N{=}7$); stacking \texttt{LuckySpec} on distilled \texttt{LLR-MTP-32K} ($N{=}4$) reaches $128.9$--$138.8\text{ tok/s}$ ($2.16$--$2.33\times$ AR). \emph{(b)} Quality matrix across 364 graded items: \texttt{LuckySpec-Prune} improves decode throughput $+5.9\%$--$+12.3\%$ over unpruned \texttt{LLR-MTP-32K} and outperforms \texttt{MoE-Spec (trunc., $B{=}14$)} on HumanEval ($+3.7\text{ pp}$) and GSM8K ($+4.0\text{ pp}$, vs.\ $68/100$ vs.\ $69/100$ on MATH-100), while aggressive $\kmin{=}2$ relaxed presets trade accuracy for speed. \emph{(c)} 40-layer profiled distinct experts $|U_{\mathrm{kept}}|$ ($N{=}4$) and verified $\max L_t \le \Dmax$ bounds.}
+  \label{fig:l4_strata}
+\end{figure*}
+
+\begin{table*}[t]
+  \centering
+  \scriptsize
+  \caption{\textbf{End-to-End Qwen4-35B-A3B (\texttt{UD-Q4\_K\_M}, 40L, 256E Top-$8{+}1$) in Strata on NVIDIA L4 (24\,GiB GDDR6, SM89).} Deterministic decoding ($T{=}0.0$, decode \texttt{tok/s}, Engram PLE pre-warmed in host RAM). Profiled 40-layer $|U_{\mathrm{kept}}|$ (\% of pre-pruning count) is measured on Bilingual-14; clean throughput is reported with profiler off. Peak ledger $\max L_t$ reports (HE-164 / MATH-100; B14 for standalone $N{=}2$). Plain AR, Native MTP, Unpruned \texttt{LLR-MTP-32K}, and \texttt{EchoRoute} rows share the same Wave~1 L4/Strata experimental campaign (\texttt{STRATA\_QWEN4\_L4\_PLANB\_RESULTS.json}, \texttt{strata\_q4\_planb.patch}) with companion preprint~\cite{li2026echoroute}.}
+  \label{tab:l4_qwen4}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{llrrrrrrr}
+    \toprule
+    \textbf{Drafter Regime} & \textbf{Verification / Routing Method} & \textbf{All-14} & \textbf{vs AR} & \textbf{$|U_{\mathrm{kept}}|$} & \textbf{HE-164} & \textbf{GSM8K-100} & \textbf{MATH-100} & \textbf{$\max L_t$} \\
+     & & (tok/s) & ($\times$) & (\% raw) & (\% @ t/s) & (\% @ t/s) & (\% @ t/s) & (HE / MATH) \\
+    \midrule
+    Plain AR ($T{=}1$) & Unmodified Strata AR & 59.6 & $1.00\times$ & 8.0 (100) & -- & -- & -- & -- \\
+    Native MTP 248K & Unpruned ($N{=}2 / 4 / 6 / 7$) & 93.9 / 72.7 / 58.2 / 52.4 & $1.58\times$--$0.88\times$ & -- & -- & -- & -- & -- \\
+    (\texttt{Q8\_0}, $N{=}2$) & MoE-Spec (trunc., $B{=}10$) & 95.9 & $1.61\times$ & -- & -- & -- & -- & -- \\
+     & \textbf{\texttt{LuckySpec-Prune}} / \textbf{\texttt{Full} ($\Dmax{=}3.0$)} & 96.2 / \textbf{101.8} & $1.61\times$ / $\mathbf{1.71\times}$ & -- & -- & -- & -- & 2.68 (B14) \\
+    \midrule
+    Distilled & Unpruned (\texttt{LLR-MTP-32K}) & 116.8 & $1.96\times$ & 23.4 (100) & 90.2 @ 137.1 & 97.0 @ 116.7 & 68.0 @ 134.2 & -- \\
+    \texttt{LLR-MTP-32K} & \texttt{EchoRoute (balanced)} & 119.4 & $2.00\times$ & 20.9 (--) & 90.2 @ 138.4 & 96.0 @ 124.4 & 71.0 @ 138.5 & -- \\
+    (Q4, $N{=}4$, & MoE-Spec (trunc., $B{=}14$) & 119.1 & $2.00\times$ & 14.0 (58.9) & \textcolor{red!75!black}{85.4} @ 143.2 & \textcolor{red!75!black}{92.0} @ 131.4 & 69.0 @ 135.1 & -- \\
+    $T{=}5$) & \textbf{Ours: \texttt{LuckySpec-Prune}} & 114.8 & $1.93\times$ & \textbf{13.4 (56.8)} & \textbf{89.0} @ \textbf{146.9} & \textbf{96.0} @ \textbf{131.0} & \textbf{68.0} @ \textbf{142.1} & -- \\
+     & \texttt{EchoRoute} + \texttt{LuckySpec-Prune} & \textbf{120.3} & $\mathbf{2.02\times}$ & 13.1 (60.6)$^\ast$ & -- & -- & -- & -- \\
+     & \textbf{Ours: \texttt{LuckySpec-Full} ($\Dmax{=}3.0$)} & \textbf{128.9} & $\mathbf{2.16\times}$ & \textbf{10.8 (45.4)} & 86.0 @ \textbf{151.7} & 83.0 @ \textbf{138.4} & \textbf{71.0} @ \textbf{145.7} & 2.77 / 2.90 \\
+     & \texttt{EchoRoute} + \texttt{LuckySpec-Full} ($\Dmax{=}3.0$) & \textbf{129.8} & $\mathbf{2.18\times}$ & 11.1 (51.3)$^\ast$ & 86.0 @ 148.2 & 86.0 @ 139.8 & 63.0 @ 145.8 & 2.92 / 2.97 \\
+     & \textbf{Ours: \texttt{LuckySpec-Full} ($\Dmax{=}5.5$)} & \textbf{138.8} & $\mathbf{2.33\times}$ & \textbf{9.7 (40.4)} & 81.1 @ \textbf{153.7} & 80.0 @ \textbf{141.8} & 60.0 @ \textbf{151.2} & 5.49 / 5.39 \\
+    \bottomrule
+  \end{tabular}}
+  \vspace{2pt}
+  {\footnotesize $^\ast$Percentage relative to each run's post-\texttt{EchoRoute} pre-pruning expert union ($21.67$ and $21.62$ experts/layer vs.\ $23.42$ unpruned). All \texttt{LuckySpec} arms record $0.0\%$ starved tokens.}
+\end{table*}
+
+\paragraph{Zero-Training Extensions on L4 (SM89): \texttt{CoPrune+}, \texttt{DriftGuard+}, Partial-VRAM Offload, and Small-Batch Serving.}
+\label{sec:l4_v2}
+To evaluate Corollary~\ref{cor:coprune_plus} and \texttt{DriftGuard+} independently of distilled drafters under a 100\% zero-training drafter (\texttt{Native MTP Q4 + static 32K vocab}, uniform \texttt{--no-base} expert profile, Strata commit \texttt{209be8e}), Table~\ref{tab:l4_v2} and Figure~\ref{fig:l4_v2} test three regimes on our 24\,GiB NVIDIA L4 (SM89):
+\begin{itemize}[leftmargin=1.3em, itemsep=2pt]
+  \item \textbf{\texttt{CoPrune+} and 16-Byte GPU Probe Micro-Ablations + 364-Item Graded Suite:} On Bilingual-14 ($N{=}4$, profiled), upgrading v1 \texttt{CoPrune} ($82.8\text{ tok/s}$, $+13.9\%$, $13.56$ experts) to \texttt{CoPrune+} ($k_{\mathrm{anc}}{=}8$ exact anchor, decaying tail $[8,2,2,1,1]$, $\lambda{=}0.75$, QSA $+1$) raises decode throughput to $87.9\text{ tok/s}$ ($+20.8\%$ dec / $+25.5\%$ wall) while lowering distinct experts to $12.65$ ($52.2\%$ raw) and window calls by $-10.2\%$. Replacing 1\,MiB CPU logits readback ($89.4\text{ tok/s}$) with the 16-byte single-CTA GPU probe (\texttt{k\_driftguard\_probe}) yields $+5.6\%$ higher measured decode throughput ($94.4\text{ tok/s}$, $0$ CPU probes); because the two A/B runs relaxed-accepted $99$ vs.\ $89$ tokens ($\max L_t{=}2.59$ vs.\ $2.48$), they are not token-identical. Combining \texttt{CoPrune+} with \texttt{DriftGuard+} reaches $96.7\text{ tok/s}$ ($+33.0\%$ dec / $+38.7\%$ wall, $11.15$ experts, $\max L_t{=}2.65$) while halving relaxation rate ($4.58\% \to 2.32\%$). Window-length scaling $\wmin(T)$ holds $|U_{\mathrm{kept}}|$ bounded across $N{\in}\{2,4,6\}$ ($10.86, 12.65, 14.30$ vs.\ $16.94, 24.22, 30.87$ raw, reaching $101.5\text{ tok/s}$ at $N{=}2$). Across all $364$ graded items (profiler off), \texttt{CoPrune+ Safe} ($k_{\mathrm{anc}}{=}8, \kmin{=}3, k_{\mathrm{tail}}{=}2, \wmin{=}0.18$) achieves $91\%$ GSM8K-100, $89.63\%$ HumanEval-164 ($147/164$ @ $110.3\text{ tok/s}$), and $77\%$ MATH-100; the full v2 configuration (\texttt{LuckySpec v2 Full}: $k_{\mathrm{anc}}{=}8, \kmin{=}3, k_{\mathrm{tail}}{=}1, \wmin{=}0.22$, \texttt{DriftGuard+} with \texttt{PivotTrunc} $\tau_{\mathrm{piv}}{=}1.2$, $2{,}568$ pivot truncations, $76.8\%$ CPU-only short-circuit rate, $70{,}078$ GPU probes, $0$ CPU probes, $\max L_t{=}2.98 \le 3.0$) achieves \textbf{$93/100$ ($93.0\%$)} on GSM8K-100, $89.02\%$ on HumanEval ($146/164$), and $76\%$ on MATH-100 (compared with $83/100$ GSM8K for Table~\ref{tab:l4_qwen4}'s v1 \texttt{LuckySpec-Full}---a $+10.0\text{ pp}$ score difference between two full configurations differing jointly in drafter, pruning schedule, and verifier settings---and $91/100$ for same-drafter \texttt{CoPrune+ Safe}).
+  \item \textbf{\texttt{CoPrune-Cost} Under Restricted 5,120-Slot Cache Offload (24\,GiB L4):} Restricting Strata's VRAM expert cache on our 24\,GiB NVIDIA L4 to $5{,}120$ slots (\texttt{--expert-cache 5120}, $\sim 50\%$ of the 40-layer Qwen4-35B expert table, disabling Strata's default rank-7 tail skip via \texttt{STRATA\_ROUTE\_TAIL\_SKIP=0}) emulates partial-VRAM PCIe offload and forces $1.20$ PCIe expert misses/layer/window for the independent unpruned reference ($84.2\text{ tok/s}$ B14, $96\%$ GSM8K-100 vs.\ $58.3\text{ tok/s}$ AR). Uniform pruning ($c_{\mathrm{res}}{=}1.0$) pushes B14 to $95.0\text{ tok/s}$ ($0.33$ misses: $-84.0\%$ within-run from $2.06$, $-72.5\%$ vs.\ unpruned $1.20$) but drops GSM8K to $86\%$, and \texttt{MoE-Spec (trunc., $B{=}14$)} drops GSM8K to $90\%$ ($89.9\text{ tok/s}$, $0.43$ misses: $-72.3\%$ within-run, $-64.2\%$ vs.\ unpruned). Flipping only the residency cost to $c_{\mathrm{res}}{=}0.0$ (\texttt{CoPrune-Cost}) retains VRAM-resident experts at zero PCIe penalty and recovers $+10.0\text{ pp}$ GSM8K (\textbf{$96/100$}) while reducing PCIe misses to $0.30$ ($-80.8\%$ within-run from $1.56$; $-75.0\%$ vs.\ unpruned $1.20$); \texttt{CoPrune-Cost-Hi} matches \texttt{MoE-Spec $B{=}14$} speed ($89.7$ vs.\ $89.9\text{ tok/s}$) with $0.24$ misses ($-86.2\%$ within-run from $1.74$; $-80.0\%$ vs.\ unpruned $1.20$), $+6.0\text{ pp}$ higher GSM8K ($96\%$ vs.\ $90\%$), and $0.0\%$ starvation. By contrast, upstream \texttt{STRATA\_ROUTE\_TAIL\_SKIP=6} leaves PCIe misses unpruned ($1.22$/layer, $86.6\text{ tok/s}$, $98\%$ GSM8K).
+  \item \textbf{\texttt{Batch-CoPrune+} for Small-Batch Concurrent Serving ($B{\in}\{4,8\}$):} Under Strata's \texttt{--batch-mtp} concurrent speculative scheduler (evaluating aggregate throughput on the first $B$ prompts of Bilingual-14 in a single run per batch size, alongside graded GSM8K-16 at $B{=}4$ and GSM8K-24 at $B{=}8$), unpruned speculation suffers \emph{negative} speedup relative to batch AR due to cross-stream expert-union inflation ($30.8$ and $35.2$ experts/layer): $-7.5\%$ at $B{=}4$ ($143.6 \to 132.9\text{ tok/s}$) and $-10.9\%$ at $B{=}8$ ($183.5 \to 163.5\text{ tok/s}$). \texttt{Batch-MoE-Spec} ($B{=}33$) fails to accelerate $B{=}8$ ($161.0\text{ tok/s}$, $-12.2\%$ vs.\ AR) and drops $B{=}4$ GSM8K-16 to $81.2\%$. \texttt{Batch-CoPrune+} cuts $B{=}8$ distinct experts by $-45.1\%$ ($35.5 \to 19.5$, $0.0\%$ starved), flipping $B{=}8$ into a \textbf{$+7.1\%$ gain over batch AR} ($183.5 \to 196.4\text{ tok/s}$, $+20.1\%$ over unpruned speculation; wall $113.3 \to 134.0$) while matching unpruned GSM8K-24 at \textbf{$23/24$ ($95.8\%$)} ($186.6$ vs.\ $165.5\text{ tok/s}$ AR, $+12.8\%$); at $B{=}4$, exact-anchor \texttt{Batch-CoPrune+} ($k_{\mathrm{anc}}{=}8, \kmin{=}1$) reaches $167.4\text{ tok/s}$ ($+16.6\%$ vs.\ AR, $+26.0\%$ vs.\ unpruned) with $14/16$ ($87.5\%$) GSM8K (vs.\ $13/16$ for \texttt{Batch-MoE-Spec} and $12/16$ with $k_{\mathrm{anc}}{=}5$).
+\end{itemize}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../figures/out/fig7_luckyspec_v2.pdf}
+  \caption{\textbf{Zero-Training \texttt{LuckySpec v2} Extensions on 24\,GiB NVIDIA L4 (SM89, Qwen4-35B-A3B, Native MTP Q4 + 32K).} \emph{(a)} Bilingual-14 decode progression: \texttt{CoPrune+} lifts standalone gain to $+20.8\%$, the 16-byte single-CTA GPU probe adds $+5.6\%$ measured throughput over 1\,MiB CPU readback ($99$ vs.\ $89$ relaxed tokens), and \texttt{CoPrune++DG+} reaches $+33.0\%$ ($96.7\text{ tok/s}$); on the 364-item graded suite, the full v2 configuration scores $93\%$ GSM8K and $89.0\%$ HumanEval. \emph{(b)} Under a restricted 5,120-slot expert cache on 24\,GiB L4, flipping $c_{\mathrm{res}}$ from $1.0 \to 0.0$ (\texttt{CoPrune-Cost-Hi}) recovers $+10\text{ pp}$ GSM8K ($86\% \to 96\%$) while cutting PCIe misses to $0.24$/layer ($-86.2\%$ within-run, $-80.0\%$ vs.\ unpruned $1.20$). \emph{(c)} Concurrent \texttt{--batch-mtp} serving (first $4$ or $8$ Bilingual-14 prompts, single run per batch size): unpruned speculation slows down $-7.5\%$ ($B{=}4$) and $-10.9\%$ ($B{=}8$), whereas \texttt{Batch-CoPrune+} flips $B{=}8$ to $+7.1\%$ over batch AR ($+20.1\%$ over unpruned) at $95.8\%$ GSM8K.}
+  \label{fig:l4_v2}
+\end{figure*}
+
+\begin{table*}[t]
+  \centering
+  \scriptsize
+  \setlength{\tabcolsep}{3.5pt}
+  \renewcommand{\arraystretch}{0.93}
+  \caption{\textbf{Verified Zero-Training \texttt{LuckySpec v2} Results on 24\,GiB NVIDIA L4 (SM89, Qwen4-35B-A3B \texttt{UD-Q4\_K\_M}, Strata \texttt{209be8e}, Native MTP Q4 + Static 32K Vocab).} All arms use uniform \texttt{--no-base} expert profiles and $T{=}0.0$. \textbf{Panel I:} Full-VRAM core ablations (B14 profiled, $N{=}4$) and 364-item graded suite (profiler off). \textbf{Panel II:} Partial-VRAM PCIe offload emulated on 24\,GiB L4 via restricted expert cache (\texttt{--expert-cache 5120} slots, \texttt{TAIL\_SKIP=0} unless noted); PCIe column shows kept/pre-pruning misses (within-run \% / vs.\ unpruned $1.20$ \%). \textbf{Panel III:} Small-batch concurrent serving (\texttt{--batch-mtp}): aggregate decode/wall \texttt{tok/s} on the first $B{\in}\{4,8\}$ Bilingual-14 prompts (single run per batch size) plus graded GSM8K-16/24. All \texttt{CoPrune+}/\texttt{Cost}/\texttt{Batch} arms record $0.0\%$ starved tokens.}
+  \label{tab:l4_v2}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{llrrrrrrr}
+    \toprule
+    \textbf{Panel} & \textbf{Method (Key Parameters)} & \textbf{B14$^\ddagger$ Dec/Wall} & \textbf{vs Base} & \textbf{$|U_{\mathrm{kept}}|$ (\% raw)} & \textbf{PCIe / Probe Tel.} & \textbf{GSM8K} & \textbf{HE-164} & \textbf{MATH-100$^\dagger$} \\
+     & & (tok/s) & (dec) & (40L mean) & & (\% @ t/s) & (\% @ t/s) & (\% @ t/s) \\
+    \midrule
+    \multirow{8}{*}{\shortstack[l]{\textbf{I. Core v2}\\Full VRAM\\($B{=}1$, $N{=}4$)}}
+     & Unpruned ($N{=}4$, profiled) & 72.7 / 64.9 & $1.00\times$ & 23.6 (100\%) & -- & -- & -- & -- \\
+     & \texttt{CoPrune v1} ($\kmin{=}3, \wmin{=}0.18$) & 82.8 / 74.2 & $+13.9\%$ & 13.6 (56.1\%) & -- & -- & -- & -- \\
+     & \textbf{\texttt{CoPrune+}} ($k_{\mathrm{anc}}{=}8, \lambda{=}0.75$, QSA $+1$) & \textbf{87.9 / 81.4} & $\mathbf{+20.8\%}$ & \textbf{12.7 (52.2\%)} & $-10.2\%$ calls & -- & -- & -- \\
+     & \texttt{Full v1} (1\,MiB CPU probe) & 89.4 / 83.6 & $+22.9\%$ & -- & 585 CPU, 89 rel. & -- & -- & -- \\
+     & \textbf{\texttt{Full v1} (16B GPU probe)} & \textbf{94.4 / 87.9} & $\mathbf{+29.8\%}$ & -- & \textbf{596 GPU, 99 rel.} & -- & -- & -- \\
+     & \textbf{\texttt{CoPrune++DG+}} (profiled) & \textbf{96.7 / 90.0} & $\mathbf{+33.0\%}$ & \textbf{11.2 (45.3\%)} & 71.8\% CPU-only & -- & -- & -- \\
+     & \texttt{CoPrune+ Safe} (364-item, clean) & 87.2 / 78.0 & $+20.0\%$ & -- & 0\% rel. & 91.0 @ 102.3 & \textbf{89.6} @ \textbf{110.3} & \textbf{77.0} @ \textbf{103.3} \\
+     & \textbf{\texttt{LuckySpec v2 Full}} (clean cfg.) & \textbf{89.7 / 83.0} & $\mathbf{+23.4\%}$ & -- & 2,568 piv, $L{\le}2.98$ & \textbf{93.0} @ 98.8 & \textbf{89.0} @ 106.4 & 76.0 @ 97.9 \\
+    \midrule
+    \multirow{7}{*}{\shortstack[l]{\textbf{II. Offload}\\24\,GiB L4\\(5,120 slots)}}
+     & Offload AR ($T{=}1$) & 58.3 / 52.2 & $0.69\times$ & -- & -- & -- & -- & -- \\
+     & Offload Unpruned ($N{=}4$, \texttt{TAIL\_SKIP=0}) & 84.2 / 76.6 & $1.00\times$ & 24.2 (100\%) & 1.20 / 1.20 (ref.) & 96.0 @ 92.5 & -- & -- \\
+     & Upstream \texttt{STRATA\_ROUTE\_TAIL\_SKIP=6} & 86.6 / 78.9 & $+2.8\%$ & 24.2 (100\%) & 1.22 / 1.22 ($+1.7\%$) & 98.0 @ 94.2 & -- & -- \\
+     & \texttt{MoE-Spec (trunc., $B{=}14$)} & 89.9 / 81.8 & $+6.8\%$ & 14.0 (57.3\%) & 0.43/1.55 ($-72.3\%/-64.2\%$) & \textcolor{red!75!black}{90.0} @ 101.0 & -- & -- \\
+     & \texttt{CoPrune} Uniform ($c_{\mathrm{res}}{=}1.0$) & 95.0 / 87.5 & $+12.8\%$ & 8.9 (35.9\%) & 0.33/2.06 ($-84.0\%/-72.5\%$) & \textcolor{red!75!black}{86.0} @ 106.0 & -- & -- \\
+     & \textbf{\texttt{CoPrune-Cost}} ($c_{\mathrm{res}}{=}0.0$) & 88.5 / 81.6 & $+5.1\%$ & 23.0 (94.8\%) & \textbf{0.30/1.56 ($-80.8\%/-75.0\%$)} & \textbf{96.0} @ 93.8 & -- & -- \\
+     & \textbf{\texttt{CoPrune-Cost-Hi}} ($c_{\mathrm{res}}{=}0.0, \wmin{=}0.40$) & \textbf{89.7 / 82.9} & $\mathbf{+6.5\%}$ & 22.8 (93.8\%) & \textbf{0.24/1.74 ($-86.2\%/-80.0\%$)} & \textbf{96.0} @ 93.0 & -- & -- \\
+    \midrule
+    \multirow{8}{*}{\shortstack[l]{\textbf{III. Batch}\\1$\times$ First $B$\\($B{=}4, 8$)}}
+     & $B{=}4$ Batch AR & 143.6 / 92.6 & $1.00\times$ & -- & -- & 100.0 (16/16) @ 130 & -- & -- \\
+     & $B{=}4$ Unpruned Spec & \textcolor{red!75!black}{132.9} / 89.8 & \textcolor{red!75!black}{$-7.5\%$} & 30.8 (100\%) & -- & 100.0 (16/16) @ 151 & -- & -- \\
+     & $B{=}4$ \texttt{Batch-MoE-Spec} ($B{=}20$) & 168.8 / 115.4 & $+17.5\%$ & 18.9 (59.8\%) & 0.011\% stv & \textcolor{red!75!black}{81.2} (13/16) @ 164 & -- & -- \\
+     & \textbf{$B{=}4$ \texttt{Batch-CoPrune+}} ($k_{\mathrm{anc}}{=}8, \kmin{=}1$) & \textbf{167.4 / 118.6} & $\mathbf{+16.6\%}$ & 19.6 (70.5\%) & 0.0\% stv & \textbf{87.5} (14/16) @ 157 & -- & -- \\
+     \cmidrule(lr){2-9}
+     & $B{=}8$ Batch AR & 183.5 / 113.3 & $1.00\times$ & -- & -- & 91.7 (22/24) @ 165 & -- & -- \\
+     & $B{=}8$ Unpruned Spec & \textcolor{red!75!black}{163.5} / 111.1 & \textcolor{red!75!black}{$-10.9\%$} & 35.2 (100\%) & -- & 95.8 (23/24) @ 161 & -- & -- \\
+     & $B{=}8$ \texttt{Batch-MoE-Spec} ($B{=}33$) & \textcolor{red!75!black}{161.0} / 109.3 & \textcolor{red!75!black}{$-12.2\%$} & 29.3 (85.2\%) & 0.0\% stv & 95.8 (23/24) @ 159 & -- & -- \\
+     & \textbf{$B{=}8$ \texttt{Batch-CoPrune+}} ($k_{\mathrm{anc}}{=}5, \kmin{=}2$) & \textbf{196.4 / 134.0} & $\mathbf{+7.1\%}$ & \textbf{19.5 (54.9\%)} & \textbf{0.0\% stv} & \textbf{95.8} (23/24) @ \textbf{187} & -- & -- \\
+    \bottomrule
+  \end{tabular}}
+  \vspace{2pt}
+  {\footnotesize $^\dagger$Panel I grades MATH-100 with symbolic equivalence (\texttt{sympy}) inside \texttt{eval/graders.py}, whereas Table~\ref{tab:l4_qwen4} used string-normalized exact matching; GSM8K-100 and HumanEval-164 use identical graders across both tables. $^\ddagger$Panels I--II report full Bilingual-14 throughput; Panel III reports single-run aggregate throughput on the first 4 ($B{=}4$) or first 8 ($B{=}8$) prompts of Bilingual-14. Panel I clean \texttt{LuckySpec v2 Full} records $70{,}078$ GPU probes, $0$ CPU probes, $1.69\%$ relaxed tokens, and $76.8\%$ CPU-only short-circuiting ($19{,}248$ red-zone + $10{,}456$ math-span blocks). Panel II intermediate ($c_{\mathrm{res}}{=}0.65$) achieves $92.2\text{ tok/s}$ and $88\%$ GSM8K (Fig.~\ref{fig:l4_v2}b).}
+\end{table*}
+
+% ===========================================================================
+\section{Related Work}
+\label{sec:related}
+
+\textbf{Draft-Side Speculative Decoding.}
+EAGLE-3~\cite{li2025eagle3}, DFlash~\cite{zlab2025dflash}, and native MTP engines~\cite{basalt2026} increase draft acceptance length or reduce sequential drafting latency. \textbf{LuckySpec} operates at verification time and composes with stronger drafters.
+
+\textbf{MoE Speculative Decoding and Expert Pruning.}
+Several recent works target the MoE verification bottleneck from complementary angles.
+\textbf{Cascade}~\cite{saxena2025cascade} adapts speculation dynamically via utility-driven window-length selection ($K$) and selective toggling without modifying per-layer routing.
+\textbf{EcoSpec}~\cite{xie2026ecospec} introduces cost-aware draft tree selection that predicts expert activations to maximize expert reuse across draft candidates while keeping target verification lossless.
+\textbf{MoE-Pruner}~\cite{xie2024moepruner} permanently prunes weights offline with calibration data, whereas \texttt{CoPrune} is training-free and keeps all $E$ experts intact across steps.
+\textbf{SpecMoE}~\cite{bang2026specmoe} pins hot experts statically for CPU-offloaded self-drafting.
+Our companion preprint~\cite{li2026echoroute} tackles draft latency (\texttt{LLR-MTP}) and strictly causal pre-routing working-set reuse (\texttt{EchoRoute}) without expert pruning, sharing the Wave~1 L4/Strata baseline campaign in Table~\ref{tab:l4_qwen4}.
+Most closely related is \textbf{MoE-Spec}~\cite{moespec2026}, which caps each verification layer to a global expert budget $B$ and (in §3.3) uses shortlist substitution to assign $k$ experts per token whenever $B \ge k$. \textbf{LuckySpec} differs by explicitly protecting each token's original routed top-$\kmin$ experts without unrouted substitution, reusing window core experts at zero marginal weight-fetch cost, protecting boundary layers, and co-designing single-CTA SM120 planning and zero-skipping combine kernels.
+
+\textbf{Relaxed / Judge Speculative Verification.}
+Judge Decoding~\cite{bachmann2025judge} and AutoJudge~\cite{garipov2025autojudge} train auxiliary classifiers on curated or mined datasets.
+Training-free successors FSD~\cite{holsman2025fuzzy} and JuDi~\cite{sun2026judi} relax verification by thresholding draft-vs-target distributional divergence (JSD or KL). \texttt{DriftGuard} complements verification-time expert pruning with a deterministic protected-vocabulary mask, an $O(1)$ discounted clipped log-probability deficit ledger, and a match-skipping GPU logits probe; as noted in Section~\ref{sec:eval}, our empirical unshielded baselines evaluate single-step target-distribution proxy rules paired with \texttt{CoPrune} rather than the original draft-vs-target implementations of FSD and JuDi.
+
+% ===========================================================================
+\section{Conclusion and Limitations}
+\label{sec:conclusion}
+We analyzed expert-union growth during speculative verification of ultra-sparse MoE models and presented \textbf{LuckySpec}, a training-free verification framework combining \texttt{CoPrune} (core-anchored window-aware expert pruning) and \texttt{DriftGuard} (protected-vocabulary masking with an $O(1)$ clipped log-probability deficit ledger).
+On a single RTX PRO 6000 Blackwell GPU running Qwen3.8-125B, \texttt{LuckySpec-Prune} increases decode throughput by $18.7\%$--$20.1\%$ over unpruned speculative decoding across Full GSM8K-1319, Full HumanEval-164, and Full MATH-500, with correct counts of $1{,}138/1{,}319$, $154/164$, and $369/500$ vs.\ $1{,}137/1{,}319$, $152/164$, and $368/500$ for the unpruned reference.
+Enabling \texttt{DriftGuard} (\texttt{LuckySpec-Full}) provides further throughput gains under workload-dependent accuracy trade-offs ($87/100$ and $86/100$ on the 100-item MATH-500 Level 4--5 subset at a 4,096-token cap vs.\ $88/100$ unpruned).
+
+End-to-end \textbf{LuckySpec} experiments span two independent C++/CUDA inference engines and two GPU architectures: Basalt on Blackwell SM120 (Qwen3.8-125B and Qwen3.8/3.6-35B-A3B) and Strata on Ada Lovelace NVIDIA L4 SM89 (Qwen4-35B-A3B, standalone and stacked with \texttt{LLR-MTP-32K} and \texttt{EchoRoute}). PyTorch microbenchmarks characterize the FFN component, and experiments with unmodified vLLM characterize the cost of N-gram speculation on the tested workload. The observed performance and quality trade-offs depend on the model, draft strategy, verifier configuration, and workload---for example, on Basalt 35B, \texttt{LuckySpec-Prune} trades $-1.0\text{ pp}$ on GSM8K-500 and $-0.5\text{ pp}$ on MATH-200 while gaining $+1.8\text{ pp}$ on HumanEval-164, and the fastest DFlash + \texttt{LuckySpec-Full} setting trades HumanEval pass@1 from $90.9\%$ to $88.4\%$ (GSM8K-200 from $84.5\%$ to $80.0\%$). On L4 SM89, the heavy 2.01\,GB native MTP drafter bounds standalone v1 gain at $N{=}2$ ($+2.5\%$--$+8.4\%$); pairing with the lightweight \texttt{LLR-MTP-32K} drafter ($N{=}4$, shared Wave~1 campaign with~\cite{li2026echoroute}) yields $+5.9\%$--$+12.3\%$ higher decode throughput on graded tasks for \texttt{LuckySpec-Prune} (with MATH-100 total decode time changing from $350.20\text{ s}$ to $354.96\text{ s}$ alongside $8/8$ bidirectional flips at $68/100$) with near-baseline quality ($89.0\%/68.0\%/96.0\%$ vs.\ $90.2\%/68.0\%/97.0\%$, outperforming \texttt{MoE-Spec (trunc., $B{=}14$)} on HumanEval and GSM8K while trailing $68$ vs.\ $69$ on MATH-100), whereas aggressive $\kmin{=}2$ v1 relaxed presets ($\Dmax{\in}\{3.0,5.5\}$) reach $128.9$--$138.8\text{ tok/s}$ on Bilingual-14 ($2.16$--$2.33\times$ AR) at steeper GSM8K/HE/MATH accuracy trade-offs ($83\%/80\%$ GSM8K) despite strictly enforcing $\max L_t \le \Dmax$.
+Under our generalized zero-training \texttt{CoPrune+}/\texttt{DriftGuard+} extensions on 24\,GiB L4 (Table~\ref{tab:l4_v2}), exact-anchor core decay, 16-byte single-CTA GPU probing ($+5.6\%$ measured throughput over 1\,MiB host readback, $99$ vs.\ $89$ relaxed tokens), and \texttt{PivotTrunc} raise standalone zero-train decode gains to $+20.8\%$--$+33.0\%$, with the full v2 configuration achieving $93\%$ GSM8K-100 ($+10\text{ pp}$ vs.\ the v1 distilled-drafter \texttt{LuckySpec-Full} configuration) and $89.0\%$ HumanEval; \texttt{CoPrune-Cost} cuts PCIe misses by $-86.2\%$ within-run ($-80.0\%$ vs.\ unpruned reference) at $96\%$ GSM8K under a restricted 5,120-slot expert cache; and \texttt{Batch-CoPrune+} turns $B{=}8$ concurrent speculative serving (first 8 Bilingual-14 prompts, single run) from $-10.9\%$ slowdown into $+7.1\%$ over batch AR ($+20.1\%$ over unpruned speculation) at $95.8\%$ GSM8K.
+\textbf{Limitations:} Whole-window pruning makes an earlier verifier pick depend on later draft tokens and is therefore approximate rather than equivalence-preserving with unpruned AR. Our Red-Zone mask covers listed English, code, math, and CJK categories and requires extending codepoints for other technical scripts. Finally, \texttt{CoPrune} targets the single-stream to small-batch bandwidth-bound regime ($B \cdot T \ll E/k$, verified up to $B{=}8$); at large batch sizes where all experts are active, compute dominates.
+
+{\footnotesize
+\bibliographystyle{plain}
+\bibliography{references}
+}
+
+\end{document}

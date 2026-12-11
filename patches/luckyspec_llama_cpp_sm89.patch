@@ -1,0 +1,743 @@
+diff --git a/common/sampling.cpp b/common/sampling.cpp
+index 078bfd9..b1826db 100644
+--- a/common/sampling.cpp
++++ b/common/sampling.cpp
+@@ -109,6 +109,177 @@ struct ring_buffer {
+     std::vector<T> data;
+ };
+ 
++
++// ========================= LuckySpec DriftGuard Verifier =========================
++#include <atomic>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <mutex>
++#include <string_view>
++
++struct LuckySpecDGCfg {
++    bool  on         = false;
++    int   alg        = 0;      // 0=DriftGuard (5 gates), 1=Target log-ratio (unsh.), 2=Target prob-floor/ratio (unsh.)
++    int   redzone    = 1;
++    float sharp      = 0.95f;
++    float alpha      = 0.14f;
++    float min_p      = 0.040f;
++    float judi_kl    = 2.00f;
++    int   max_rank   = 6;
++    int   max_consec = 2;
++    float d_max      = 3.00f;
++    float gamma      = 0.82f;
++};
++
++struct LuckySpecDGStats {
++    std::atomic<uint64_t> accepted{0};
++    std::atomic<uint64_t> relaxed{0};
++    std::atomic<uint64_t> blk_red{0};
++    std::atomic<uint64_t> blk_sharp{0};
++    std::atomic<uint64_t> blk_prob{0};
++    std::atomic<uint64_t> blk_consec{0};
++    std::atomic<uint64_t> blk_ledger{0};
++    std::mutex            max_mu;
++    float                 max_L = 0.0f;
++};
++
++static LuckySpecDGStats g_ls_dg_stats;
++
++static void luckyspec_dump_dg_stats() {
++    const uint64_t acc = g_ls_dg_stats.accepted.load();
++    const uint64_t rel = g_ls_dg_stats.relaxed.load();
++    if (acc == 0 && rel == 0) return;
++    float ml = 0.0f;
++    { std::lock_guard<std::mutex> lk(g_ls_dg_stats.max_mu); ml = g_ls_dg_stats.max_L; }
++    std::fprintf(stderr,
++        "[LuckySpec-DG] relaxed=%llu/%llu accepted (%.2f%%) blk: red=%llu sharp=%llu prob=%llu consec=%llu ledger=%llu max_L=%.3f\n",
++        (unsigned long long) rel, (unsigned long long) acc,
++        acc > 0 ? 100.0 * (double) rel / (double) acc : 0.0,
++        (unsigned long long) g_ls_dg_stats.blk_red.load(),
++        (unsigned long long) g_ls_dg_stats.blk_sharp.load(),
++        (unsigned long long) g_ls_dg_stats.blk_prob.load(),
++        (unsigned long long) g_ls_dg_stats.blk_consec.load(),
++        (unsigned long long) g_ls_dg_stats.blk_ledger.load(),
++        (double) ml);
++    std::fflush(stderr);
++}
++
++static const LuckySpecDGCfg & luckyspec_dg_cfg() {
++    static const LuckySpecDGCfg cfg = [] {
++        LuckySpecDGCfg c;
++        if (const char * m = std::getenv("LUCKSPEC_MODE")) {
++            const std::string s(m);
++            if (s == "luckyspec_full" || s == "full") {
++                c.on = true; c.alg = 0; c.redzone = 1; c.sharp = 0.95f; c.alpha = 0.14f; c.min_p = 0.040f;
++                c.max_rank = 6; c.max_consec = 2; c.d_max = 3.00f; c.gamma = 0.82f;
++            } else if (s == "luckyspec_full_d55" || s == "full_d55") {
++                c.on = true; c.alg = 0; c.redzone = 1; c.sharp = 0.98f; c.alpha = 0.06f; c.min_p = 0.015f;
++                c.max_rank = 12; c.max_consec = 3; c.d_max = 5.50f; c.gamma = 0.85f;
++            }
++        }
++        if (const char * e = std::getenv("LUCKSPEC_DG"))         c.on = std::atoi(e) != 0;
++        if (const char * e = std::getenv("LUCKSPEC_DG_ALG"))     c.alg = std::atoi(e);
++        if (const char * e = std::getenv("LUCKSPEC_DG_REDZONE")) c.redzone = std::atoi(e);
++        if (const char * e = std::getenv("LUCKSPEC_DG_SHARP"))   c.sharp = std::strtof(e, nullptr);
++        if (const char * e = std::getenv("LUCKSPEC_DG_ALPHA"))   c.alpha = std::strtof(e, nullptr);
++        if (const char * e = std::getenv("LUCKSPEC_DG_MINP"))    c.min_p = std::strtof(e, nullptr);
++        if (const char * e = std::getenv("LUCKSPEC_DG_JUDI_KL")) c.judi_kl = std::strtof(e, nullptr);
++        if (const char * e = std::getenv("LUCKSPEC_DG_RANK"))    c.max_rank = std::atoi(e);
++        if (const char * e = std::getenv("LUCKSPEC_DG_CONSEC"))  c.max_consec = std::atoi(e);
++        if (const char * e = std::getenv("LUCKSPEC_DG_DMAX"))    c.d_max = std::strtof(e, nullptr);
++        if (const char * e = std::getenv("LUCKSPEC_DG_GAMMA"))   c.gamma = std::strtof(e, nullptr);
++        if (c.on) {
++            std::atexit(luckyspec_dump_dg_stats);
++            std::fprintf(stderr,
++                "[LuckySpec-DG] init ON alg=%d redzone=%d sharp=%.2f alpha=%.2f min_p=%.3f judi_kl=%.2f Rmax=%d consec=%d Dmax=%.2f gamma=%.2f\n",
++                c.alg, c.redzone, (double) c.sharp, (double) c.alpha, (double) c.min_p, (double) c.judi_kl,
++                c.max_rank, c.max_consec, (double) c.d_max, (double) c.gamma);
++            std::fflush(stderr);
++        }
++        return c;
++    }();
++    return cfg;
++}
++
++static bool ls_is_red_token_text(std::string_view s) {
++    if (s.empty()) return true;
++    int lead_sp = 0;
++    for (unsigned char ch : s) {
++        if (ch == ' ' || ch == '\t') ++lead_sp;
++        else break;
++    }
++    if (lead_sp >= 2) return true;
++    for (unsigned char ch : s) {
++        if (ch >= '0' && ch <= '9') return true;
++        switch (ch) {
++            case '+': case '-': case '*': case '/': case '%': case '=':
++            case '<': case '>': case '!': case '&': case '|': case '^':
++            case '~': case '(': case ')': case '[': case ']': case '{':
++            case '}': case ':': case ';': case '\\': case '"': case '\'':
++            case '`': case '$': case '#': case '@': case '\n': case '\r': case '\t':
++                return true;
++            default: break;
++        }
++    }
++    std::string low;
++    low.reserve(s.size());
++    for (unsigned char ch : s) {
++        if (ch == ' ') continue;
++        if (ch >= 'A' && ch <= 'Z') low.push_back((char)(ch + 32));
++        else low.push_back((char) ch);
++    }
++    static constexpr std::string_view kRedKw[] = {
++        "not", "no", "never", "none", "null", "nil", "true", "false",
++        "if", "else", "elif", "for", "while", "return", "break", "continue",
++        "def", "class", "import", "from", "try", "except", "raise", "assert",
++        "yield", "lambda", "pass", "in", "is", "and", "or", "with", "as",
++        "const", "let", "var", "fn", "func", "async", "await", "boxed"
++    };
++    for (std::string_view kw : kRedKw) {
++        if (low == kw) return true;
++    }
++    static constexpr std::string_view kRedUtf8[] = {
++        "\xef\xbc\x90", "\xef\xbc\x91", "\xef\xbc\x92", "\xef\xbc\x93", "\xef\xbc\x94",
++        "\xef\xbc\x95", "\xef\xbc\x96", "\xef\xbc\x97", "\xef\xbc\x98", "\xef\xbc\x99",
++        "\xe4\xb8\x8d", "\xe6\xb2\xa1", "\xe9\x9d\x9e", "\xe6\x97\xa0", "\xe5\x90\xa6",
++        "\xe6\x9c\xaa", "\xe5\x88\xab", "\xe5\x8b\xbf", "\xe9\x9b\xb6", "\xe4\xb8\x80",
++        "\xe4\xba\x8c", "\xe4\xb8\x89", "\xe5\x9b\x9b", "\xe4\xba\x94", "\xe5\x85\xad",
++        "\xe4\xb8\x83", "\xe5\x85\xab", "\xe4\xb9\x9d", "\xe5\x8d\x81", "\xe7\x99\xbe",
++        "\xe5\x8d\x83", "\xe4\xb8\x87", "\xe4\xba\xbf"
++    };
++    for (std::string_view u : kRedUtf8) {
++        if (s.find(u) != std::string_view::npos) return true;
++    }
++    return false;
++}
++
++static const std::vector<uint8_t> & ls_red_zone_mask(const llama_vocab * vocab) {
++    static std::mutex mu;
++    static const llama_vocab * built_v = nullptr;
++    static std::vector<uint8_t> mask;
++    std::lock_guard<std::mutex> lk(mu);
++    const int n_vocab = llama_vocab_n_tokens(vocab);
++    if (built_v == vocab && (int) mask.size() == n_vocab) return mask;
++    mask.assign((size_t) n_vocab, 0u);
++    int n_red = 0;
++    for (int id = 0; id < n_vocab; ++id) {
++        bool red = llama_vocab_is_eog(vocab, id) || llama_vocab_is_control(vocab, id);
++        if (!red) {
++            std::string piece = common_token_to_piece(vocab, id, true);
++            red = ls_is_red_token_text(piece);
++        }
++        if (red) { mask[(size_t) id] = 1u; ++n_red; }
++    }
++    built_v = vocab;
++    std::fprintf(stderr, "[LuckySpec-DG] Red-Zone mask built: %d / %d tokens protected (%.1f%%)\n",
++        n_red, n_vocab, n_vocab > 0 ? 100.0 * (double) n_red / (double) n_vocab : 0.0);
++    std::fflush(stderr);
++    return mask;
++}
++// ======================= End LuckySpec DriftGuard Verifier =======================
++
+ struct common_sampler {
+     common_params_sampling params;
+ 
+@@ -127,6 +298,8 @@ struct common_sampler {
+ 
+     void reset() {
+         prev.clear();
++        dg_L = 0.0f;
++        dg_consec = 0;
+ 
+         llama_sampler_reset(chain);
+     }
+@@ -170,6 +343,10 @@ struct common_sampler {
+     }
+ 
+     mutable int64_t t_total_us = 0;
++
++    // LuckySpec DriftGuard per-request ledger state
++    float dg_L = 0.0f;
++    int   dg_consec = 0;
+ };
+ 
+ std::string common_params_sampling::print() const {
+@@ -702,27 +879,137 @@ std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sample
+     result.reserve(idxs.size());
+ 
+     const llama_vocab * vocab = llama_model_get_vocab(llama_get_model(ctx));
++    const auto & dg = luckyspec_dg_cfg();
++    const std::vector<uint8_t> * rmask = (dg.on && dg.alg == 0 && dg.redzone) ? &ls_red_zone_mask(vocab) : nullptr;
++    const int n_vocab = dg.on ? llama_vocab_n_tokens(vocab) : 0;
+ 
+     size_t i = 0;
+     for (; i < draft.size(); i++) {
+         const llama_token id = common_sampler_sample(gsmpl, ctx, idxs[i], grammar_first);
++        const llama_token d  = draft[i];
+ 
+-        common_sampler_accept(gsmpl, id, true);
++        if (!dg.on) {
++            common_sampler_accept(gsmpl, id, true);
++            result.push_back(id);
++            if (d != id || (llama_vocab_is_eog(vocab, id) && i + 1 < draft.size())) {
++                break;
++            }
++            continue;
++        }
+ 
+-        result.push_back(id);
++        const bool eog_id = llama_vocab_is_eog(vocab, id);
++        if (d == id) {
++            // Exact match: hard anchor, zero logit scan
++            gsmpl->dg_consec = 0;
++            gsmpl->dg_L *= dg.gamma;
++            g_ls_dg_stats.accepted.fetch_add(1, std::memory_order_relaxed);
++            common_sampler_accept(gsmpl, id, true);
++            result.push_back(id);
++            if (eog_id && i + 1 < draft.size()) {
++                break;
++            }
++            continue;
++        }
++
++        // Mismatch: evaluate DriftGuard (alg=0) or unshielded single-step target proxy (alg=1,2)
++        bool relax_ok = false;
++        float s_def = 0.0f;
++        const bool eog_or_ctrl = eog_id || llama_vocab_is_eog(vocab, d) ||
++                                 llama_vocab_is_control(vocab, id) || llama_vocab_is_control(vocab, d);
++        if (eog_or_ctrl) {
++            g_ls_dg_stats.blk_red.fetch_add(1, std::memory_order_relaxed);
++        } else if (rmask && (d < 0 || id < 0 || d >= n_vocab || id >= n_vocab || (*rmask)[(size_t) d] || (*rmask)[(size_t) id])) {
++            g_ls_dg_stats.blk_red.fetch_add(1, std::memory_order_relaxed);
++        } else if (const float * logits = llama_get_logits_ith(ctx, idxs[i])) {
++            const float ld = logits[d];
++            const float ly = logits[id];
++            const float diff_yd = ly - ld;
++            // Exact O(1) ratio/log-ratio pre-filter before scanning 248K vocab logits
++            const float max_allowed_diff =
++                (dg.alg == 1) ? dg.judi_kl :
++                (dg.alpha > 1e-6f ? -std::log(dg.alpha) : 50.0f);
++            if (diff_yd > max_allowed_diff + 1e-5f) {
++                g_ls_dg_stats.blk_prob.fetch_add(1, std::memory_order_relaxed);
++            } else {
++                float max_l = logits[0];
++                int rank_d = 1;
++                for (int v = 0; v < n_vocab; ++v) {
++                    const float lv = logits[v];
++                    if (lv > max_l) max_l = lv;
++                    if (lv > ld) ++rank_d;
++                }
++                if (dg.alg == 0 && rank_d > dg.max_rank) {
++                    g_ls_dg_stats.blk_prob.fetch_add(1, std::memory_order_relaxed);
++                } else {
++                    double sum_e = 0.0;
++                    for (int v = 0; v < n_vocab; ++v) {
++                        const float df = logits[v] - max_l;
++                        if (df > -18.0f) sum_e += (double) std::exp(df);
++                    }
++                    const float p_y = (float) ((double) std::exp(ly - max_l) / sum_e);
++                    const float p_d = (float) ((double) std::exp(ld - max_l) / sum_e);
++                    s_def = (p_d > 1e-12f && p_y > p_d) ? std::log(p_y / p_d) : 0.0f;
++
++                    if (dg.alg == 1) {
++                        // Target log-ratio (unshielded proxy)
++                        if (p_d > 1e-12f && std::log(p_y / p_d) <= dg.judi_kl) {
++                            relax_ok = true;
++                        } else {
++                            g_ls_dg_stats.blk_prob.fetch_add(1, std::memory_order_relaxed);
++                        }
++                    } else if (dg.alg == 2) {
++                        // Target prob.-floor/ratio (unshielded proxy)
++                        if (p_d >= dg.min_p && p_d >= dg.alpha * p_y) {
++                            relax_ok = true;
++                        } else {
++                            g_ls_dg_stats.blk_prob.fetch_add(1, std::memory_order_relaxed);
++                        }
++                    } else {
++                        // Full 5-gate DriftGuard
++                        if (p_y >= dg.sharp) {
++                            g_ls_dg_stats.blk_sharp.fetch_add(1, std::memory_order_relaxed);
++                        } else if (rank_d > dg.max_rank || p_d < dg.min_p || p_d < dg.alpha * p_y) {
++                            g_ls_dg_stats.blk_prob.fetch_add(1, std::memory_order_relaxed);
++                        } else if (gsmpl->dg_consec >= dg.max_consec) {
++                            g_ls_dg_stats.blk_consec.fetch_add(1, std::memory_order_relaxed);
++                        } else if (dg.gamma * gsmpl->dg_L + s_def > dg.d_max) {
++                            g_ls_dg_stats.blk_ledger.fetch_add(1, std::memory_order_relaxed);
++                        } else {
++                            relax_ok = true;
++                        }
++                    }
++                }
++            }
++        }
+ 
+-        // do not accept draft tokens after an EOG - they are not output but would stay in the context
+-        // on replay the last token is from the target and can be EOG, so a trailing EOG is still accepted
+-        if (draft[i] != id || (llama_vocab_is_eog(vocab, id) && i + 1 < draft.size())) {
++        if (relax_ok) {
++            const float L_next = dg.gamma * gsmpl->dg_L + s_def;
++            gsmpl->dg_L = L_next;
++            gsmpl->dg_consec += 1;
++            {
++                std::lock_guard<std::mutex> lk(g_ls_dg_stats.max_mu);
++                if (L_next > g_ls_dg_stats.max_L) g_ls_dg_stats.max_L = L_next;
++            }
++            g_ls_dg_stats.accepted.fetch_add(1, std::memory_order_relaxed);
++            g_ls_dg_stats.relaxed.fetch_add(1, std::memory_order_relaxed);
++            common_sampler_accept(gsmpl, d, true);
++            result.push_back(d);
++        } else {
++            gsmpl->dg_consec = 0;
++            gsmpl->dg_L *= dg.gamma;
++            common_sampler_accept(gsmpl, id, true);
++            result.push_back(id);
+             break;
+         }
+     }
+ 
+     if (i == draft.size()) {
+         const llama_token id = common_sampler_sample(gsmpl, ctx, idxs[i], grammar_first);
+-
++        if (dg.on) {
++            gsmpl->dg_consec = 0;
++            gsmpl->dg_L *= dg.gamma;
++        }
+         common_sampler_accept(gsmpl, id, true);
+-
+         result.push_back(id);
+     }
+ 
+diff --git a/ggml/src/ggml-cuda/mmid.cu b/ggml/src/ggml-cuda/mmid.cu
+index fe94587..f1c7f61 100644
+--- a/ggml/src/ggml-cuda/mmid.cu
++++ b/ggml/src/ggml-cuda/mmid.cu
+@@ -29,7 +29,7 @@ static __device__ __forceinline__ void check_experts(
+         mm_ids_helper_store * store, int & nex_prev, int & it_compact,
+         const int expert, const int it, const int iex, const int expert_found) {
+     if (increment_nex_prev) {
+-        nex_prev += expert_found < expert;
++        nex_prev += (expert_found >= 0 && expert_found < expert);
+     }
+ 
+     if (write_to_store) {
+diff --git a/ggml/src/ggml-cuda/mmq-few.cu b/ggml/src/ggml-cuda/mmq-few.cu
+index 632ce4b..b39e03e 100644
+--- a/ggml/src/ggml-cuda/mmq-few.cu
++++ b/ggml/src/ggml-cuda/mmq-few.cu
+@@ -1,4 +1,5 @@
+ #include "mmq-few.cuh"
++extern bool ggml_cuda_luckyspec_prune_active();
+ #include "cp-async.cuh"
+ #include "mma.cuh"
+ #include "mmvq.cuh"
+@@ -1440,6 +1441,9 @@ void ggml_cuda_mul_mat_q_few(ggml_backend_cuda_context & ctx, const ggml_tensor
+         // an expert with c > 0 entries (at most one per token) has ceil(c/MMQ_FEW_NCOLS) pairs
+         npairs_max = (int) std::min(nused + (nentries - nused)/MMQ_FEW_NCOLS, ne02*((n_tokens + MMQ_FEW_NCOLS - 1) / MMQ_FEW_NCOLS));
+ 
++        if (ggml_cuda_luckyspec_prune_active()) {
++            CUDA_CHECK(cudaMemsetAsync(dst->data, 0, ggml_nbytes(dst), stream));
++        }
+         pairs.alloc(int64_t(npairs_max)*MMQ_FEW_PAIR_INTS);
+         src1_q.alloc(int64_t(npairs_max)*nunits*MMQ_FEW_Q8_1_INT4);
+         quantize_mmq_few_id_q8_1_cuda(src1->data, src1->type, (const int32_t *) ids->data, src1_q.get(), pairs.get(), mmq_few_ds_layout(src0->type),
+diff --git a/ggml/src/ggml-cuda/mmq.cu b/ggml/src/ggml-cuda/mmq.cu
+index e58c2fc..4524017 100644
+--- a/ggml/src/ggml-cuda/mmq.cu
++++ b/ggml/src/ggml-cuda/mmq.cu
+@@ -1,5 +1,6 @@
+ #include "common.cuh"
+ #include "mmq.cuh"
++extern bool ggml_cuda_luckyspec_prune_active();
+ #include "quantize.cuh"
+ #include "mmid.cuh"
+ 
+@@ -339,6 +340,11 @@ void ggml_cuda_mul_mat_q(
+         const int si1  = ids->nb[1] / ggml_element_size(ids);
+         const int sis1 = nb12 / nb11;
+ 
++        if (ggml_cuda_luckyspec_prune_active()) {
++            CUDA_CHECK(cudaMemsetAsync(tile_spec.get(), 0, (size_t) ntj * sizeof(ggml_cuda_mm_id_tile_spec), stream));
++            CUDA_CHECK(cudaMemsetAsync(ids_src1.get(), 0xFF, (size_t) ne_get_rows * sizeof(int32_t), stream));
++            CUDA_CHECK(cudaMemsetAsync(dst->data, 0, ggml_nbytes(dst), stream));
++        }
+         ggml_cuda_launch_mm_ids_helper((const int32_t *) ids->data, ids_src1.get(), ids_dst.get(), tile_spec.get(),
+             ne02, ne12, n_expert_used, ne11, J_best, si1, sis1, /*write_inverse =*/ dedup_bcast, stream);
+         CUDA_CHECK(cudaGetLastError());
+diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
+index 5a4a610..79791af 100644
+--- a/ggml/src/ggml-cuda/mmvq.cu
++++ b/ggml/src/ggml-cuda/mmvq.cu
+@@ -1034,7 +1034,15 @@ static __global__ void mul_mat_vec_q_moe(
+     }
+ 
+     ggml_cuda_pdl_sync();
+-    const uint32_t channel_x = shared_expert ? 0 : ids[channel_dst + token_idx * ids_stride];
++    const int32_t raw_id_ls = shared_expert ? 0 : ids[channel_dst + token_idx * ids_stride];
++    if (!shared_expert && raw_id_ls < 0) {
++        ggml_cuda_pdl_lc();
++        if (threadIdx.x < c_rows_per_block && (c_rows_per_block == 1 || uint32_t(row0 + threadIdx.x) < nrows_x)) {
++            dst[channel_dst*stride_channel_dst + token_idx*stride_col_dst + row0 + threadIdx.x] = 0.0f;
++        }
++        return;
++    }
++    const uint32_t channel_x = (uint32_t) raw_id_ls;
+     const uint32_t channel_y = fastmodulo(channel_dst, nchannels_y);
+ 
+     const block_q8_1 * y = ((const block_q8_1 *) vy) + channel_y*stride_channel_y + token_idx*stride_col_y;
+diff --git a/ggml/src/ggml-cuda/quantize.cu b/ggml/src/ggml-cuda/quantize.cu
+index 875a6dd..800f321 100644
+--- a/ggml/src/ggml-cuda/quantize.cu
++++ b/ggml/src/ggml-cuda/quantize.cu
+@@ -560,6 +560,7 @@ static __global__ void quantize_mmq_q8_1(
+         const int64_t i2  = blockIdx.z % ne2;
+         const int64_t i3  = blockIdx.z / ne2;
+         const int64_t i01 = ids ? ids[blockIdx.x] : blockIdx.x;
++        if (i01 < 0) return;
+         base_idx = i3*s03 + i2*s02 + i01*s01;
+     }
+ 
+@@ -609,6 +610,7 @@ static __global__ void quantize_mmq_q8_1(
+         int64_t ib;
+         if constexpr (scatter) {
+             const int64_t i = ids[(int64_t) blockIdx.x * n_expert_used + slot];
++            if (i < 0) continue;
+             ib = k_block*ne1 + i;
+         } else {
+             const int64_t ib0 = blockIdx.z*((int64_t)gridDim.x*gridDim.y*blockDim.x/QK8_1); // first block of channel
+diff --git a/ggml/src/ggml-cuda/topk-moe.cu b/ggml/src/ggml-cuda/topk-moe.cu
+index 99e78e1..121fc1b 100644
+--- a/ggml/src/ggml-cuda/topk-moe.cu
++++ b/ggml/src/ggml-cuda/topk-moe.cu
+@@ -2,6 +2,275 @@
+ #include "ggml.h"
+ #include "topk-moe.cuh"
+ 
++// ========================= LuckySpec Window-Aware Expert Pruning =========================
++#include <atomic>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++
++struct LuckySpecPruneCfg {
++    int   mode         = 0;     // 0=off, 5=CoPrune, 6=MoE-Spec(trunc, B)
++    int   k_min        = 3;     // CoPrune per-token core floor (default 35B top-8)
++    float w_min        = 0.18f; // CoPrune aggregate normalized utility threshold
++    int   protect_head = 2;     // Boundary layers protected at head
++    int   protect_tail = 2;     // Boundary layers protected at tail
++    int   budget_b     = 16;    // MoE-Spec truncation cap B
++    int   n_layers     = 40;    // Total layers (Qwen4-35B-A3B = 40)
++    int   profile      = 0;     // 1 = accumulate GPU distinct-expert telemetry
++};
++
++struct LuckySpecProfAccum {
++    unsigned long long n_calls;
++    unsigned long long raw_uniq_sum;
++    unsigned long long kept_uniq_sum;
++    unsigned long long raw_entries_sum;
++    unsigned long long kept_entries_sum;
++    unsigned long long starved_tokens;
++    unsigned long long total_tokens;
++};
++
++static LuckySpecProfAccum * g_ls_prof_dev = nullptr;
++
++static void luckyspec_dump_moe_profile() {
++    if (!g_ls_prof_dev) return;
++    LuckySpecProfAccum h{};
++    if (cudaMemcpy(&h, g_ls_prof_dev, sizeof(h), cudaMemcpyDeviceToHost) == cudaSuccess && h.n_calls > 0) {
++        const double inv = 1.0 / (double) h.n_calls;
++        const double ru  = (double) h.raw_uniq_sum * inv;
++        const double ku  = (double) h.kept_uniq_sum * inv;
++        const double re  = (double) h.raw_entries_sum * inv;
++        const double ke  = (double) h.kept_entries_sum * inv;
++        const double st  = h.total_tokens > 0 ? 100.0 * (double) h.starved_tokens / (double) h.total_tokens : 0.0;
++        std::fprintf(stderr,
++            "[LuckySpec-MoE] calls=%llu raw_uniq=%.2f kept_uniq=%.2f (%.1f%%) raw_ent=%.2f kept_ent=%.2f starved_pct=%.3f\n",
++            h.n_calls, ru, ku, ru > 0.0 ? 100.0 * ku / ru : 100.0, re, ke, st);
++        std::fflush(stderr);
++    }
++}
++
++static const LuckySpecPruneCfg & luckyspec_prune_cfg() {
++    static const LuckySpecPruneCfg cfg = [] {
++        LuckySpecPruneCfg c;
++        if (const char * m = std::getenv("LUCKSPEC_MODE")) {
++            const std::string s(m);
++            if (s == "luckyspec_prune" || s == "prune") {
++                c.mode = 5; c.k_min = 3; c.w_min = 0.18f; c.protect_head = 2; c.protect_tail = 2;
++            } else if (s == "luckyspec_full" || s == "full") {
++                c.mode = 5; c.k_min = 2; c.w_min = 0.20f; c.protect_head = 1; c.protect_tail = 1;
++            } else if (s == "luckyspec_full_d55" || s == "full_d55") {
++                c.mode = 5; c.k_min = 2; c.w_min = 0.23f; c.protect_head = 1; c.protect_tail = 1;
++            } else if (s == "moespec_b16") {
++                c.mode = 6; c.budget_b = 16; c.protect_head = 0; c.protect_tail = 0;
++            } else if (s == "moespec_b14") {
++                c.mode = 6; c.budget_b = 14; c.protect_head = 0; c.protect_tail = 0;
++            }
++        }
++        if (const char * e = std::getenv("LUCKSPEC_PRUNE"))   c.mode = std::atoi(e);
++        if (const char * e = std::getenv("LUCKSPEC_KMIN"))    c.k_min = std::atoi(e);
++        if (const char * e = std::getenv("LUCKSPEC_WMIN"))    c.w_min = std::strtof(e, nullptr);
++        if (const char * e = std::getenv("LUCKSPEC_PROTECT")) { c.protect_head = std::atoi(e); c.protect_tail = c.protect_head; }
++        if (const char * e = std::getenv("LUCKSPEC_BUDGET_B")) c.budget_b = std::atoi(e);
++        if (const char * e = std::getenv("LUCKSPEC_NLAYERS")) c.n_layers = std::atoi(e);
++        if (const char * e = std::getenv("LUCKSPEC_PROFILE")) c.profile = std::atoi(e);
++        if (c.profile && !g_ls_prof_dev) {
++            if (cudaMalloc(&g_ls_prof_dev, sizeof(LuckySpecProfAccum)) == cudaSuccess) {
++                cudaMemset(g_ls_prof_dev, 0, sizeof(LuckySpecProfAccum));
++                std::atexit(luckyspec_dump_moe_profile);
++            }
++        }
++        if (c.mode > 0 || c.profile > 0) {
++            std::fprintf(stderr,
++                "[LuckySpec-MoE] init mode=%d k_min=%d w_min=%.3f protect=%d/%d B=%d n_layers=%d profile=%d\n",
++                c.mode, c.k_min, (double) c.w_min, c.protect_head, c.protect_tail, c.budget_b, c.n_layers, c.profile);
++            std::fflush(stderr);
++        }
++        return c;
++    }();
++    return cfg;
++}
++
++bool ggml_cuda_luckyspec_prune_active() {
++    return luckyspec_prune_cfg().mode > 0;
++}
++
++static int luckyspec_parse_layer_idx(const char * name) {
++    if (!name) return -1;
++    const char * dash = std::strrchr(name, '-');
++    if (!dash || dash[1] == '\0') return -1;
++    char * endp = nullptr;
++    long v = std::strtol(dash + 1, &endp, 10);
++    if (endp == dash + 1 || *endp != '\0' || v < 0 || v > 512) return -1;
++    return (int) v;
++}
++
++// Single-CTA 256-thread CUDA-graph-safe window pruner (T <= 16, K <= 16, E <= 512).
++// ids_d layout: [t * n_experts + j], sorted descending by weight (j=0 is rank 0).
++// weights_d layout: [t * n_expert_used + j].
++__global__ void luckyspec_window_prune_cuda(
++        int32_t * __restrict__ ids_d,
++        float   * __restrict__ weights_d,
++        const int n_rows,
++        const int n_experts,
++        const int n_expert_used,
++        const int mode,           // 0=profile-only, 5=CoPrune, 6=MoE-Spec trunc
++        const int k_min,
++        const float w_min,
++        const int budget_b,
++        const int is_protected,
++        LuckySpecProfAccum * prof) {
++    __shared__ int32_t s_ids[256];
++    __shared__ float   s_w[256];
++    __shared__ float   s_wnorm[256];
++    __shared__ float   s_sum[16];
++    __shared__ float   s_util[512];
++    __shared__ int     s_freq[512];
++    __shared__ uint8_t s_core[512];
++    __shared__ uint8_t s_keep[512];
++    __shared__ int     s_raw_u;
++    __shared__ int     s_kept_u;
++    __shared__ int     s_kept_ent;
++    __shared__ int     s_starved;
++
++    const int tid = threadIdx.x;
++    const int n_entries = n_rows * n_expert_used;
++
++    for (int e = tid; e < n_experts; e += blockDim.x) {
++        s_util[e] = 0.0f;
++        s_freq[e] = 0;
++        s_core[e] = 0;
++        s_keep[e] = 0;
++    }
++    if (tid == 0) {
++        s_raw_u = 0; s_kept_u = 0; s_kept_ent = 0; s_starved = 0;
++    }
++    __syncthreads();
++
++    // Load entries
++    if (tid < n_entries) {
++        const int t = tid / n_expert_used;
++        const int j = tid % n_expert_used;
++        s_ids[tid] = ids_d[t * n_experts + j];
++        s_w[tid]   = weights_d[t * n_expert_used + j];
++    }
++    __syncthreads();
++
++    // Per-token weight sum and normalized weight
++    if (tid < n_rows) {
++        float st = 0.0f;
++        for (int j = 0; j < n_expert_used; ++j) {
++            float w = s_w[tid * n_expert_used + j];
++            if (w > 0.0f) st += w;
++        }
++        s_sum[tid] = st;
++        const float inv = st > 1e-12f ? (1.0f / st) : 0.0f;
++        for (int j = 0; j < n_expert_used; ++j) {
++            s_wnorm[tid * n_expert_used + j] = s_w[tid * n_expert_used + j] * inv;
++        }
++    }
++    __syncthreads();
++
++    // Accumulate frequency, aggregate normalized utility, and core union (single thread: <= 128 entries)
++    if (tid == 0) {
++        for (int idx = 0; idx < n_entries; ++idx) {
++            const int j = idx % n_expert_used;
++            const int e = s_ids[idx];
++            if (e >= 0 && e < n_experts) {
++                if (s_freq[e] == 0) s_raw_u++;
++                s_freq[e] += 1;
++                s_util[e] += s_wnorm[idx];
++                if (j < k_min) s_core[e] = 1;
++            }
++        }
++        if (mode == 0 || is_protected) {
++            for (int e = 0; e < n_experts; ++e) {
++                if (s_freq[e] > 0) {
++                    s_keep[e] = 1;
++                    s_kept_u++;
++                }
++            }
++        } else if (mode == 5) {
++            // CoPrune: keep all core union + residual experts with U(e) >= w_min
++            for (int e = 0; e < n_experts; ++e) {
++                if (s_freq[e] > 0 && (s_core[e] || s_util[e] >= w_min)) {
++                    s_keep[e] = 1;
++                    s_kept_u++;
++                }
++            }
++        } else if (mode == 6) {
++            // MoE-Spec (trunc., B): global top-B by frequency (tie-break by U(e), then lower id)
++            int active[256];
++            int n_act = 0;
++            for (int e = 0; e < n_experts; ++e) {
++                if (s_freq[e] > 0) active[n_act++] = e;
++            }
++            const int limit = budget_b < n_act ? budget_b : n_act;
++            for (int pick = 0; pick < limit; ++pick) {
++                int best_pos = pick;
++                for (int q = pick + 1; q < n_act; ++q) {
++                    const int ea = active[q];
++                    const int eb = active[best_pos];
++                    if (s_freq[ea] > s_freq[eb] ||
++                        (s_freq[ea] == s_freq[eb] && (s_util[ea] > s_util[eb] || (s_util[ea] == s_util[eb] && ea < eb)))) {
++                        best_pos = q;
++                    }
++                }
++                const int tmp = active[pick];
++                active[pick] = active[best_pos];
++                active[best_pos] = tmp;
++                s_keep[active[pick]] = 1;
++                s_kept_u++;
++            }
++        }
++    }
++    __syncthreads();
++
++    // Apply pruning + exact L1 renormalization per token (only when mode > 0 and !is_protected)
++    if (mode > 0 && !is_protected) {
++        if (tid < n_rows) {
++            const int base = tid * n_expert_used;
++            float kept_sum = 0.0f;
++            int kept_cnt = 0;
++            for (int j = 0; j < n_expert_used; ++j) {
++                const int e = s_ids[base + j];
++                const bool ok = (e >= 0 && e < n_experts && s_keep[e]);
++                if (ok) {
++                    kept_sum += s_w[base + j];
++                    kept_cnt++;
++                }
++            }
++            if (kept_cnt == 0) {
++                atomicAdd(&s_starved, 1);
++            }
++            const float rescale = (kept_sum > 1e-12f) ? (s_sum[tid] / kept_sum) : 0.0f;
++            for (int j = 0; j < n_expert_used; ++j) {
++                const int e = s_ids[base + j];
++                const bool ok = (e >= 0 && e < n_experts && s_keep[e]);
++                if (ok) {
++                    weights_d[base + j] = s_w[base + j] * rescale;
++                } else {
++                    ids_d[tid * n_experts + j] = -1;
++                    weights_d[base + j] = 0.0f;
++                }
++            }
++            atomicAdd(&s_kept_ent, kept_cnt);
++        }
++    } else if (tid == 0) {
++        s_kept_ent = n_entries;
++    }
++    __syncthreads();
++
++    if (prof && tid == 0) {
++        atomicAdd(&prof->n_calls, 1ULL);
++        atomicAdd(&prof->raw_uniq_sum, (unsigned long long) s_raw_u);
++        atomicAdd(&prof->kept_uniq_sum, (unsigned long long) s_kept_u);
++        atomicAdd(&prof->raw_entries_sum, (unsigned long long) n_entries);
++        atomicAdd(&prof->kept_entries_sum, (unsigned long long) s_kept_ent);
++        atomicAdd(&prof->starved_tokens, (unsigned long long) s_starved);
++        atomicAdd(&prof->total_tokens, (unsigned long long) n_rows);
++    }
++}
++// ======================= End LuckySpec Window-Aware Expert Pruning =======================
++
+ #include <cmath>
+ #include <initializer_list>
+ 
+@@ -488,6 +757,18 @@ void ggml_cuda_op_topk_moe(ggml_backend_cuda_context &     ctx,
+         launch_topk_moe_cuda<false>(ctx, logits_d, weights_d, ids_d, bias_d, n_rows, n_experts, n_expert_used, clamp_val,
+                              scale_val, config);
+     }
++
++    const auto & lsc = luckyspec_prune_cfg();
++    if ((lsc.mode > 0 || lsc.profile > 0) && n_rows > 1 && n_rows <= 16 && n_experts <= 512 && n_expert_used <= 16) {
++        int il = luckyspec_parse_layer_idx(ids->name);
++        if (il < 0) il = luckyspec_parse_layer_idx(weights->name);
++        const int is_prot = (il >= 0 && (il < lsc.protect_head || il >= lsc.n_layers - lsc.protect_tail)) ? 1 : 0;
++        const ggml_cuda_kernel_launch_params lp(dim3(1, 1, 1), dim3(256, 1, 1), 0, ctx.stream());
++        ggml_cuda_kernel_launch(luckyspec_window_prune_cuda, lp,
++            ids_d, weights_d, n_rows, n_experts, n_expert_used,
++            lsc.mode, lsc.k_min, lsc.w_min, lsc.budget_b, is_prot,
++            lsc.profile ? g_ls_prof_dev : nullptr);
++    }
+ }
+ 
+ bool ggml_cuda_should_use_topk_moe(const ggml_tensor * gating_op,

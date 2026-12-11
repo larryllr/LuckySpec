@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cospec-moe"
+version = "1.0.0"
+description = "LuckySpec: Window-Aware Expert Pruning (CoPrune / CoPrune+) and DriftGuard for Speculative Decoding in Sparse MoE Models"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Liangrui Li", email = "kuankuanllr@gmail.com" }]
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24"]
+
+[project.urls]
+Homepage = "https://github.com/larryllr/LuckySpec"
+Repository = "https://github.com/larryllr/LuckySpec"
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "matplotlib>=3.8"]
+eval = ["datasets>=2.18", "huggingface_hub>=0.23"]
+
+[tool.setuptools.packages.find]
+include = ["cospec_moe*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
