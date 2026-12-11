@@ -1,3 +1,41 @@
+@inproceedings{shazeer2017outrageously,
+  title     = {Outrageously Large Neural Networks: The Sparsely-Gated Mixture-of-Experts Layer},
+  author    = {Shazeer, Noam and Mirhoseini, Azalia and Maziarz, Krzysztof and Davis, Andy and Le, Quoc and Hinton, Geoffrey and Dean, Jeff},
+  booktitle = {International Conference on Learning Representations (ICLR)},
+  year      = {2017}
+}
+
+@article{fedus2022switch,
+  title   = {Switch Transformers: Scaling to Trillion Parameter Models with Simple and Efficient Sparsity},
+  author  = {Fedus, William and Zoph, Barret and Shazeer, Noam},
+  journal = {Journal of Machine Learning Research (JMLR)},
+  volume  = {23},
+  number  = {120},
+  pages   = {1--39},
+  year    = {2022}
+}
+
+@article{jiang2024mixtral,
+  title   = {Mixtral of Experts},
+  author  = {Jiang, Albert Q. and Sablayrolles, Alexandre and Roux, Antoine and Mensch, Arthur and Savary, Blanche and Bamford, Chris and Chaplot, Devendra Singh and de las Casas, Diego and Hanna, Emma Bou and Bressand, Florian and Lengyel, Giannis and Lample, Guillaume and Saulnier, Lucile and Lavaud, L{\'e}lio Renard and Lachaux, Marie-Anne and Stock, Pierre and Le Scao, Teven and Lavril, Thibaut and Wang, Thomas and Lacroix, Timoth{\'e}e and El Sayed, William},
+  journal = {arXiv preprint arXiv:2401.04088},
+  year    = {2024}
+}
+
+@article{deepseek2024v3,
+  title   = {{DeepSeek-V3} Technical Report},
+  author  = {{DeepSeek-AI}},
+  journal = {arXiv preprint arXiv:2412.19437},
+  year    = {2024}
+}
+
+@article{yang2025qwen3,
+  title   = {{Qwen3} Technical Report},
+  author  = {{Qwen Team}},
+  journal = {arXiv preprint arXiv:2505.09388},
+  year    = {2025}
+}
+
 @inproceedings{leviathan2023speculative,
   title     = {Fast Inference from Transformers via Speculative Decoding},
   author    = {Leviathan, Yaniv and Kalman, Matan and Matias, Yossi},
@@ -10,6 +48,34 @@
   author  = {Chen, Charlie and Borgeaud, Sebastian and Irving, Geoffrey and Lespiau, Jean-Baptiste and Sifre, Laurent and Jumper, John},
   journal = {arXiv preprint arXiv:2302.01318},
   year    = {2023}
+}
+
+@inproceedings{miao2024specinfer,
+  title     = {{SpecInfer}: Accelerating Generative Large Language Model Serving with Tree-based Speculative Inference and Verification},
+  author    = {Miao, Xupeng and Oliaro, Gabriele and Zhang, Zhihao and Cheng, Xinhao and Wang, Zeyu and Zhang, Zhengxin and Wong, Rae Ying Yee and Zhu, Alan and Yang, Lijie and Shi, Xiaoxiang and Shi, Chunan and Chen, Zhuoming and Arfeen, Daiyaan and Abhyankar, Reyna and Jia, Zhihao},
+  booktitle = {ACM International Conference on Architectural Support for Programming Languages and Operating Systems (ASPLOS)},
+  year      = {2024}
+}
+
+@inproceedings{cai2024medusa,
+  title     = {Medusa: Simple {LLM} Inference Acceleration Framework with Multiple Decoding Heads},
+  author    = {Cai, Tianle and Li, Yuhong and Geng, Zhengyang and Peng, Hongwu and Lee, Jason D. and Chen, Deming and Dao, Tri},
+  booktitle = {International Conference on Machine Learning (ICML)},
+  year      = {2024}
+}
+
+@inproceedings{chen2024sequoia,
+  title     = {Sequoia: Scalable, Robust, and Hardware-aware Speculative Decoding},
+  author    = {Chen, Zhuoming and May, Avner and Svirschevski, Ruslan and Huang, Yuhsun and Ryabinin, Max and Jia, Zhihao and Chen, Beidi},
+  booktitle = {Advances in Neural Information Processing Systems (NeurIPS)},
+  year      = {2024}
+}
+
+@inproceedings{li2024eagle2,
+  title     = {{EAGLE-2}: Faster Inference of Language Models with Dynamic Draft Trees},
+  author    = {Li, Yuhui and Wei, Fangyun and Zhang, Chao and Zhang, Hongyang},
+  booktitle = {Empirical Methods in Natural Language Processing (EMNLP)},
+  year      = {2024}
 }
 
 @article{li2025eagle3,
@@ -43,7 +109,7 @@
 
 @inproceedings{holsman2025fuzzy,
   title     = {Fuzzy Speculative Decoding for a Tunable Accuracy-Runtime Tradeoff},
-  author    = {Holsman, Max and others},
+  author    = {Holsman, Maximilian and Huang, Yukun and Dhingra, Bhuwan},
   booktitle = {Findings of the Association for Computational Linguistics (ACL)},
   note      = {arXiv:2502.20704},
   year      = {2025}
@@ -80,7 +146,7 @@
 
 @inproceedings{bang2026specmoe,
   title     = {{SpecMoE}: A Fast and Efficient Mixture-of-Experts Inference via Self-Assisted Speculative Decoding},
-  author    = {Bang, Jehyeon and others},
+  author    = {Bang, Jehyeon and Cho, Eunyeong and Hwang, Ranggi and Chung, Jinha and Rhu, Minsoo},
   booktitle = {63rd ACM/IEEE Design Automation Conference (DAC)},
   note      = {arXiv:2604.10152},
   year      = {2026}
@@ -94,18 +160,16 @@
 }
 
 @misc{basalt2026,
-  title        = {{Basalt}: A Local Inference Engine for Ultra-Sparse {MoE} Models on {NVIDIA} Blackwell},
-  author       = {jesdga95 and Contributors},
+  title        = {{Basalt}: A Local Inference Engine for Ultra-Sparse {MoE} Models on {NVIDIA} {Blackwell}},
+  author       = {{Basalt Contributors}},
   howpublished = {\url{https://github.com/jesdga95/basalt}},
-  note         = {Commit 8ae27925},
   year         = {2026}
 }
 
 @misc{strata2026,
   title        = {{Strata}: A {CUDA}-Graph Inference Engine for Sparse {MoE} Models with Native {MTP} Verification},
-  author       = {Niko1221 and Contributors},
+  author       = {{Strata Contributors}},
   howpublished = {\url{https://github.com/Niko1221/Strata}},
-  note         = {\texttt{q4\_lite} SM89 build},
   year         = {2026}
 }
 
@@ -145,8 +209,9 @@
 }
 
 @misc{li2026echoroute,
-  title  = {Breaking Both Walls of Fine-Grained {MoE} Decoding: Lossless Multi-Token Drafting ({LLR-MTP}) and Strictly Causal Working-Set Routing ({EchoRoute})},
-  author = {Li, Liangrui},
-  note   = {Companion preprint; shares the Wave~1 {NVIDIA} {L4}/{Strata} baseline and \texttt{LLR-MTP}/\texttt{EchoRoute} experimental campaign},
-  year   = {2026}
+  title        = {Breaking Both Walls of Fine-Grained {MoE} Decoding: Lossless Multi-Token Drafting ({LLR-MTP}) and Strictly Causal Working-Set Routing ({EchoRoute})},
+  author       = {Li, Liangrui},
+  howpublished = {Zenodo preprint, DOI: 10.5281/zenodo.25074823},
+  note         = {Companion preprint sharing the NVIDIA L4 Strata baseline campaign},
+  year         = {2026}
 }
