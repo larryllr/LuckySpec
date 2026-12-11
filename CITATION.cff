@@ -4,6 +4,14 @@ type: software
 title: "LuckySpec: Window-Aware Expert Pruning for Speculative Decoding in Sparse Mixture-of-Experts Models"
 version: 1.0.0
 date-released: 2026-12-11
+doi: "10.5281/zenodo.25074813"
+identifiers:
+  - type: doi
+    value: "10.5281/zenodo.25074813"
+    description: "Zenodo Preprint Concept DOI (all versions)"
+  - type: doi
+    value: "10.5281/zenodo.25074814"
+    description: "Zenodo Preprint Version v1.0.0 DOI"
 license: Apache-2.0
 repository-code: "https://github.com/larryllr/LuckySpec"
 url: "https://github.com/larryllr/LuckySpec"

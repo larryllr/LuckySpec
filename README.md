@@ -4,7 +4,7 @@
 
 **Window-Aware Expert Pruning (`CoPrune` / `CoPrune+`) and Bounded-Deficit Verification (`DriftGuard` / `DriftGuard+`) for Speculative Decoding in Sparse Mixture-of-Experts Models**
 
-<!-- ZENODO_DOI_BADGE -->
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25074813.svg)](https://doi.org/10.5281/zenodo.25074813)
 [![Paper](https://img.shields.io/badge/Paper-PDF_(17_pages)-b91c1c.svg)](paper/main.pdf)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](https://www.python.org/)
@@ -166,8 +166,8 @@ python3 figures/generate_paper_figures.py             # Regenerate all 7 publica
 | Work | Layer & Role | Repository | Preprint DOI |
 | :--- | :--- | :--- | :--- |
 | **[LLR](https://github.com/larryllr/LLR)** | Draft & tree verification: filtration-exact multi-source logit regrafting + SM120 Gated-DeltaNet tree kernels | `larryllr/LLR` | [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24958174.svg)](https://doi.org/10.5281/zenodo.24958174) |
-| **LuckySpec** *(this repo)* | Verification-side non-causal expert pruning (`CoPrune` / `CoPrune+`) & bounded-deficit `DriftGuard` / `DriftGuard+` | `larryllr/LuckySpec` | <!-- LUCKYSPEC_TRILOGY_DOI --> |
-| **[EchoRoute & LLR-MTP](https://github.com/larryllr/EchoRoute)** | Draft-side lossless multi-token drafting (`LLR-MTP`) + strictly causal working-set & residency routing (`EchoRoute`) | `larryllr/EchoRoute` | <!-- ECHOROUTE_TRILOGY_DOI --> |
+| **LuckySpec** *(this repo)* | Verification-side non-causal expert pruning (`CoPrune` / `CoPrune+`) & bounded-deficit `DriftGuard` / `DriftGuard+` | `larryllr/LuckySpec` | [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25074813.svg)](https://doi.org/10.5281/zenodo.25074813) |
+| **[EchoRoute & LLR-MTP](https://github.com/larryllr/EchoRoute)** | Draft-side lossless multi-token drafting (`LLR-MTP`) + strictly causal working-set & residency routing (`EchoRoute`) | `larryllr/EchoRoute` | [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25074823.svg)](https://doi.org/10.5281/zenodo.25074823) |
 
 ## Originality, License & Citation
 
@@ -181,6 +181,8 @@ python3 figures/generate_paper_figures.py             # Regenerate all 7 publica
   year          = {2026},
   month         = dec,
   publisher     = {Zenodo},
-  url           = {https://github.com/larryllr/LuckySpec}
+  doi           = {10.5281/zenodo.25074813},
+  url           = {https://doi.org/10.5281/zenodo.25074813},
+  note          = {Code: https://github.com/larryllr/LuckySpec}
 }
 ```
